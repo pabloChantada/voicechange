@@ -95,7 +95,7 @@ def run(
 ) -> None:
     """Passthrough from the input device to the output device. Ctrl+C to stop."""
     try:
-        validate_pair(list_devices(), input_device, output_device)
+        validate_pair(list_devices(), input_device, output_device, SAMPLERATE)
     except DeviceError as exc:
         _fail(str(exc))
         return

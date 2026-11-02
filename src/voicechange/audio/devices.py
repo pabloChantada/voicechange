@@ -72,11 +72,15 @@ def list_devices() -> list[DeviceInfo]:
 
 
 def validate_pair(
-    devices: Sequence[DeviceInfo], input_index: int, output_index: int
+    devices: Sequence[DeviceInfo],
+    input_index: int,
+    output_index: int,
+    samplerate: int = 48_000,
 ) -> tuple[DeviceInfo, DeviceInfo]:
     """Check that the input/output pair can be opened as one duplex stream.
 
-    PortAudio cannot mix host APIs in a single stream (e.g. WASAPI in + MME out).
+    PortAudio cannot mix host APIs in a single stream (e.g. WASAPI in + MME out),
+    and WASAPI shared mode only opens at the rate set in Windows (see ADR 0001).
     """
     by_index = {d.index: d for d in devices}
 
@@ -96,4 +100,12 @@ def validate_pair(
             f"Input uses {inp.hostapi} and output uses {out.hostapi}; "
             "both devices must use the same host API (preferably WASAPI)."
         )
+    if inp.hostapi == PREFERRED_HOSTAPI:
+        for d in (inp, out):
+            if round(d.default_samplerate) != samplerate:
+                raise DeviceError(
+                    f"Device {d.index} ({d.name}) runs at {d.default_samplerate:.0f} Hz in "
+                    f"Windows; WASAPI needs {samplerate} Hz. Change it in mmsys.cpl → "
+                    "Properties → Advanced, or pick another device."
+                )
     return inp, out
