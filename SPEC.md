@@ -167,7 +167,7 @@ Micrófono → salida sin transformar, midiendo la latencia.
 - [x] `voicechange run --input N --output M` hace passthrough; Ctrl+C sale limpio
 - [x] Bloque configurable (`--blocksize 256|512|1024`); muestra la latencia que reporta el stream
 - [x] Contador de *underruns/overflows* visible al salir
-- [ ] Funciona enviando a VB-Cable y se oye en Discord (prueba manual)
+- [x] Funciona enviando a VB-Cable y se oye en Discord (prueba manual)
 - ✋ **Chantada:** escribe el callback de `engine.py`; Claude hace el CLI y la gestión de dispositivos
 - **Aprendizaje:** qué es un bloque, por qué bloques pequeños = menos latencia pero más riesgo de cortes, WASAPI frente a MME
 
