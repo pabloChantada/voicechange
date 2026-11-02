@@ -1,0 +1,125 @@
+"""Contract tests for the hand-written `audio/engine.py` (M0).
+
+These call `AudioEngine._callback` directly with fake buffers, so they need no
+audio device. The whole module is skipped until engine.py exists.
+"""
+
+import time
+
+import numpy as np
+import pytest
+
+try:
+    from voicechange.audio import engine as engine_module
+    from voicechange.audio.engine import AudioEngine
+except ModuleNotFoundError as exc:
+    if exc.name != "voicechange.audio.engine":
+        raise
+    pytest.skip("audio/engine.py is not written yet", allow_module_level=True)
+except OSError as exc:  # PortAudio missing (e.g. WSL without libportaudio2)
+    pytest.skip(f"audio backend not available: {exc}", allow_module_level=True)
+
+
+class FakeStatus:
+    """Stand-in for sounddevice.CallbackFlags."""
+
+    def __init__(self, input_overflow: bool = False, output_underflow: bool = False) -> None:
+        self.input_overflow = input_overflow
+        self.output_underflow = output_underflow
+        self.input_underflow = False
+        self.output_overflow = False
+        self.priming_output = False
+
+    def __bool__(self) -> bool:
+        return self.input_overflow or self.output_underflow
+
+
+def make_engine(blocksize: int = 512) -> AudioEngine:
+    return AudioEngine(input_device=0, output_device=1, blocksize=blocksize, samplerate=48_000)
+
+
+def call(engine: AudioEngine, indata: np.ndarray, status: FakeStatus | None = None) -> np.ndarray:
+    outdata = np.full_like(indata, 9.0)  # garbage: the callback must overwrite all of it
+    engine._callback(indata, outdata, len(indata), None, status or FakeStatus())
+    return outdata
+
+
+def test_init_does_not_open_a_stream(monkeypatch):
+    import sounddevice as sd
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("AudioEngine.__init__ must not open a stream")
+
+    for name in ("Stream", "InputStream", "OutputStream", "RawStream"):
+        monkeypatch.setattr(sd, name, forbidden)
+        if hasattr(engine_module, name):
+            monkeypatch.setattr(engine_module, name, forbidden)
+    make_engine()
+
+
+def test_counters_start_at_zero():
+    engine = make_engine()
+    assert engine.input_overflows == 0
+    assert engine.output_underflows == 0
+
+
+def test_callback_is_passthrough(sine):
+    engine = make_engine()
+    indata = sine(440, 512 / 48_000)
+    outdata = call(engine, indata)
+    np.testing.assert_array_equal(outdata, indata)
+    assert outdata.dtype == np.float32
+    assert outdata.shape == (512, 1)
+
+
+@pytest.mark.parametrize("frames", [256, 512, 1024, 333, 1])
+def test_callback_handles_any_block_size(frames):
+    engine = make_engine(blocksize=512)
+    indata = np.linspace(-1, 1, frames, dtype=np.float32).reshape(-1, 1)
+    np.testing.assert_array_equal(call(engine, indata), indata)
+
+
+def test_callback_does_not_keep_a_reference_to_indata():
+    # PortAudio reuses its buffers: copy the samples, don't alias the array.
+    engine = make_engine()
+    indata = np.ones((256, 1), dtype=np.float32)
+    outdata = call(engine, indata)
+    indata[:] = 0
+    assert np.all(outdata == 1)
+
+
+def test_callback_counts_overflows_and_underflows():
+    engine = make_engine()
+    block = np.zeros((256, 1), dtype=np.float32)
+    call(engine, block, FakeStatus(input_overflow=True))
+    call(engine, block, FakeStatus(input_overflow=True, output_underflow=True))
+    call(engine, block, FakeStatus())
+    call(engine, block, FakeStatus(output_underflow=True))
+    assert engine.input_overflows == 2
+    assert engine.output_underflows == 2
+
+
+def test_callback_is_fast():
+    # Budget for 256 samples at 48 kHz is 5.3 ms; a passthrough should be far below.
+    engine = make_engine()
+    block = np.zeros((256, 1), dtype=np.float32)
+    out = np.zeros_like(block)
+    n = 2000
+    start = time.perf_counter()
+    for _ in range(n):
+        engine._callback(block, out, 256, None, FakeStatus())
+    per_block_ms = 1000 * (time.perf_counter() - start) / n
+    assert per_block_ms < 0.1
+
+
+@pytest.mark.audio_device
+def test_real_stream_with_default_devices():
+    import sounddevice as sd
+
+    inp, out = sd.default.device
+    engine = AudioEngine(input_device=inp, output_device=out, blocksize=512, samplerate=48_000)
+    with engine:
+        lat_in, lat_out = engine.latency
+        time.sleep(1.0)
+    assert lat_in >= 0 and lat_out > 0  # some backends (ALSA on WSL) report 0 input latency
+    assert engine.input_overflows >= 0 and engine.output_underflows >= 0
