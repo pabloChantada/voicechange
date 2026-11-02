@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 import time
 from typing import Annotated
 
@@ -27,7 +28,9 @@ def _main() -> None:
 
 
 def _fail(message: str) -> None:
-    typer.secho(f"Error: {message}", fg=typer.colors.RED, err=True)
+    # Plain print: typer.secho(err=True) crashed on a Windows console with
+    # "OSError: Windows error 6" inside its colorama wrapper.
+    print(f"Error: {message}", file=sys.stderr)
     raise typer.Exit(code=1)
 
 
