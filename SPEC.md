@@ -163,10 +163,10 @@ Cada hito se cierra cuando **pasan sus tests** y **Chantada lo ha escuchado y da
 
 Micrófono → salida sin transformar, midiendo la latencia.
 
-- [ ] `voicechange devices` lista los dispositivos de entrada y salida con su índice y API (WASAPI/MME)
-- [ ] `voicechange run --input N --output M` hace passthrough; Ctrl+C sale limpio
-- [ ] Bloque configurable (`--blocksize 256|512|1024`); muestra la latencia que reporta el stream
-- [ ] Contador de *underruns/overflows* visible al salir
+- [x] `voicechange devices` lista los dispositivos de entrada y salida con su índice y API (WASAPI/MME)
+- [x] `voicechange run --input N --output M` hace passthrough; Ctrl+C sale limpio
+- [x] Bloque configurable (`--blocksize 256|512|1024`); muestra la latencia que reporta el stream
+- [x] Contador de *underruns/overflows* visible al salir
 - [ ] Funciona enviando a VB-Cable y se oye en Discord (prueba manual)
 - ✋ **Chantada:** escribe el callback de `engine.py`; Claude hace el CLI y la gestión de dispositivos
 - **Aprendizaje:** qué es un bloque, por qué bloques pequeños = menos latencia pero más riesgo de cortes, WASAPI frente a MME

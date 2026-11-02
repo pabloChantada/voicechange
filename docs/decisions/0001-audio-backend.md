@@ -1,6 +1,6 @@
 # 0001 — Audio backend: sounddevice over WASAPI
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-11-02
 - Milestone: M0
 
@@ -40,6 +40,20 @@ We need full-duplex, low-latency audio on Windows (mic → processing → speake
 - In WASAPI shared mode the stream sample rate must match the device's mixer rate. If a device is set to 44.1 kHz in Windows, opening it at 48 kHz fails. Options for the engine:
   1. `extra_settings=sd.WasapiSettings(auto_convert=True)`: Windows resamples for us (small extra latency/CPU).
   2. Fail with a clear message telling the user to set the device to 48 kHz in Windows sound settings.
-  To be decided while writing `engine.py`; record the choice here.
+  **Chosen: option 2.** `validate_pair` rejects WASAPI devices whose Windows rate is not 48 kHz before opening the stream, with a message explaining how to change it. Hidden resampling would add latency and CPU we cannot see; in a low-latency app we prefer to know. Found in practice with the Steam Streaming Microphone (44.1 kHz).
 - `sounddevice` is imported lazily outside the engine so tests and tooling run without PortAudio (WSL, CI).
 - Exclusive mode and ASIO stay possible later via `WasapiSettings(exclusive=True)` or a custom PortAudio build, without changing the `AudioEngine` interface.
+
+## Measurements (M0, 2026-11-02)
+
+Passthrough, WASAPI shared, USB mic → Bluetooth headphones (ATH-M20xBT), 48 kHz. No overflows or underflows in any run.
+
+| Block | Budget | Input | Output | Total reported |
+|---|---|---|---|---|
+| 256 | 5.3 ms | 22.0 ms | 27.3 ms | 49.3 ms |
+| 512 | 10.7 ms | 22.0 ms | 32.7 ms | 54.7 ms |
+| 1024 | 21.3 ms | 42.7 ms | 64.0 ms | 106.7 ms |
+
+- Going from 512 to 256 saves only ~5 ms: the input stays at 22 ms because the WASAPI shared-mode mixer works in ~10 ms periods. Going lower would need exclusive mode or ASIO.
+- 512 is the default: almost the same latency as 256 with twice the callback budget, which the effects in M1 will need.
+- The Bluetooth link adds latency the stream does not report (typically 100–200 ms).
