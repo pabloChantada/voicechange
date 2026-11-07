@@ -9,7 +9,9 @@ authors = [
 requires-python = ">=3.11"
 dependencies = [
     "numpy>=2.4.6",
+    "pedalboard>=0.9.26",
     "pydantic>=2.14.2",
+    "pylibrb>=0.1.2",
     "pyyaml>=6.0.3",
     "scipy>=1.17.1",
     "sounddevice>=0.5.6",
@@ -26,6 +28,7 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
+    "librosa>=0.11.0",
     "pytest>=9.2.0",
     "ruff>=0.17.3",
 ]

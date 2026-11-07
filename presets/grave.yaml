@@ -1,0 +1,11 @@
+name: grave
+description: Deep voice (5 semitones down, formants kept so it still sounds human)
+chain:
+  - effect: pitch
+    semitones: -5
+    preserve_formants: true
+  - effect: reverb
+    room_size: 0.3
+    damping: 0.6
+    wet_level: 0.1
+    dry_level: 1.0

@@ -116,10 +116,11 @@ voicechange/
 │   ├── effects/
 │   │   ├── base.py         # Effect, Chain, registro de efectos
 │   │   ├── gain.py
-│   │   ├── delay.py        # a mano
-│   │   ├── ring_mod.py     # a mano
+│   │   ├── delay.py
+│   │   ├── ring_mod.py
 │   │   ├── filters.py
-│   │   └── pitch.py
+│   │   ├── pitch.py        # Rubber Band (ADR 0003)
+│   │   └── reverb.py       # pedalboard
 │   ├── presets.py          # cargar y validar YAML → Voice
 │   └── rvc/                # M2+
 ├── presets/*.yaml
@@ -133,8 +134,6 @@ voicechange/
 └── docs/decisions/         # ADRs: 0001-audio-backend.md, …
 ```
 
-a mano = archivo de aprendizaje: lo escribo yo. Ver `CLAUDE.md`.
-
 ---
 
 ## 4. Stack
@@ -144,7 +143,7 @@ a mano = archivo de aprendizaje: lo escribo yo. Ver `CLAUDE.md`.
 | Python | 3.11 con `uv` | Compatibilidad amplia con torch y las dependencias de RVC |
 | Audio I/O | `sounddevice` (PortAudio, WASAPI) | Callback de baja latencia, API simple |
 | Archivos | `soundfile` | Lectura/escritura wav |
-| Efectos | `numpy`/`scipy`; `pedalboard` para pitch y reverb | Lo didáctico a mano; lo difícil con una librería probada |
+| Efectos | `numpy`/`scipy`; `pylibrb` (Rubber Band) para pitch, `pedalboard` para reverb | Lo sencillo propio; lo difícil con una librería probada. pedalboard `PitchShift` tarda ~1 s en streaming (ADR 0003) |
 | Análisis en tests | `librosa` (pyin para f0) | Verificar pitch de forma objetiva |
 | Config | `pydantic` + `PyYAML` | Validar presets con errores claros |
 | CLI | `typer` | Rápido de escribir y autodocumentado |
@@ -175,8 +174,8 @@ Micrófono → salida sin transformar, midiendo la latencia.
 
 - [x] `Effect`, `Chain`, registro de efectos, carga de presets con validación
 - [x] `process_file` por bloques y `voicechange process in.wav out.wav --preset X`
-- [ ] Efectos: `gain`, `delay` ✋, `ring_mod` ✋, `lowpass`/`highpass`, `pitch` (pedalboard), `reverb` (pedalboard)
-- [ ] 4 presets: `robot`, `grave`, `ardilla`, `radio`
+- [x] Efectos: `gain`, `delay`, `ring_mod`, `lowpass`/`highpass`, `pitch` (Rubber Band, ADR 0003), `reverb` (pedalboard)
+- [x] 4 presets: `robot`, `grave`, `ardilla`, `radio`
 - [ ] `voicechange run --preset X` en tiempo real, con cambio de preset por teclado sin cortar el stream
 - [ ] `voicechange bench`: tiempo medio por bloque y *real-time factor* de cada preset
 - **Aprendizaje:** filtros IIR, estado entre bloques, por qué el pitch shift es difícil (y qué hacen PSOLA y los phase vocoders)

@@ -45,3 +45,21 @@ def tone_gain_db(effect, freq: float, seconds: float = 0.5) -> float:
 @pytest.fixture
 def noise() -> Callable[..., np.ndarray]:
     return make_noise
+
+
+def make_harmonic(
+    f0: float, seconds: float, sr: int = SR, amplitude: float = 0.5, n_harmonics: int = 8
+) -> np.ndarray:
+    """Voice-like tone: f0 plus harmonics with 1/k amplitudes, peak = amplitude."""
+    t = np.arange(int(seconds * sr)) / sr
+    x = sum(np.sin(2 * np.pi * f0 * k * t) / k for k in range(1, n_harmonics + 1))
+    x = amplitude * x / np.abs(x).max()
+    return x.astype(np.float32).reshape(-1, 1)
+
+
+def median_f0(x: np.ndarray, sr: int = SR) -> float:
+    """Median f0 of the voiced frames, estimated with pyin (librosa)."""
+    import librosa
+
+    f0, voiced, _ = librosa.pyin(x[:, 0], fmin=50, fmax=1000, sr=sr, frame_length=4096)
+    return float(np.nanmedian(f0[voiced]))

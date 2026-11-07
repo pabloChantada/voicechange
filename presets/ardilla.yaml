@@ -1,0 +1,7 @@
+name: ardilla
+description: Chipmunk voice (7 semitones up, formants shifted too)
+chain:
+  - effect: highpass
+    cutoff_hz: 120
+  - effect: pitch
+    semitones: 7

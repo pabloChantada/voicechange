@@ -1,0 +1,14 @@
+name: robot
+description: Metallic robot voice (ring modulator + short echo, gain makes up the lost level)
+chain:
+  - effect: pitch
+    semitones: -2
+  - effect: ring_mod
+    freq_hz: 50
+    mix: 0.7
+  - effect: delay
+    time_ms: 30
+    feedback: 0.2
+    mix: 0.3
+  - effect: gain
+    db: 4

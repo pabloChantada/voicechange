@@ -1,6 +1,6 @@
-"""Tests for the hand-written `effects/ring_mod.py` (Chantada).
+"""Tests for `effects/ring_mod.py`.
 
-Expected interface (registered as "ring_mod" with `@register("ring_mod")`):
+Interface (registered as "ring_mod" with `@register("ring_mod")`):
 
     RingMod(freq_hz: float, mix: float = 1.0)
 
@@ -18,9 +18,7 @@ import numpy as np
 import pytest
 from conftest import blockwise
 
-pytest.importorskip("voicechange.effects.ring_mod", reason="effects/ring_mod.py is not written yet")
-
-from voicechange.effects import EffectError, create_effect  # noqa: E402
+from voicechange.effects import EffectError, create_effect
 
 SR = 48_000
 

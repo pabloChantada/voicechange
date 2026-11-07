@@ -1,6 +1,6 @@
-"""Tests for the hand-written `effects/delay.py` (Chantada).
+"""Tests for `effects/delay.py`.
 
-Expected interface (registered as "delay" with `@register("delay")`):
+Interface (registered as "delay" with `@register("delay")`):
 
     Delay(time_ms: float, feedback: float = 0.0, mix: float = 0.5)
 
@@ -19,9 +19,7 @@ import numpy as np
 import pytest
 from conftest import blockwise
 
-pytest.importorskip("voicechange.effects.delay", reason="effects/delay.py is not written yet")
-
-from voicechange.effects import EffectError, create_effect  # noqa: E402
+from voicechange.effects import EffectError, create_effect
 
 SR = 48_000
 
@@ -80,6 +78,7 @@ def test_echoes_decay_with_feedback_below_one():
     [
         {"time_ms": 0},
         {"time_ms": -10},
+        {"time_ms": 2001},
         {"time_ms": 10, "feedback": 1.0},
         {"time_ms": 10, "feedback": -0.1},
         {"time_ms": 10, "mix": 1.5},

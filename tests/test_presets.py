@@ -4,8 +4,7 @@ import numpy as np
 import pytest
 from conftest import make_noise
 
-from voicechange.effects import REGISTRY
-from voicechange.presets import PRESETS_DIR, PresetError, Voice, list_presets, load_preset
+from voicechange.presets import PresetError, Voice, list_presets, load_preset
 
 
 def write_preset(tmp_path: Path, text: str, name: str = "test") -> Path:
@@ -81,18 +80,8 @@ def test_voice_clips_to_full_scale(tmp_path):
     assert y.dtype == np.float32
 
 
-def _uses_missing_effects(path: Path) -> list[str]:
-    import yaml
-
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    return [item["effect"] for item in data["chain"] if item["effect"] not in REGISTRY]
-
-
 @pytest.mark.parametrize("name", list_presets())
 def test_shipped_presets(name):
-    missing = _uses_missing_effects(PRESETS_DIR / f"{name}.yaml")
-    if missing:
-        pytest.skip(f"preset {name!r} needs effects not implemented yet: {missing}")
     voice = load_preset(name)
     assert voice.voice_name == name
     # SPEC §6: with input at -6 dBFS the chain itself should not saturate

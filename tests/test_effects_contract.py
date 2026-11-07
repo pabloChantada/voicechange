@@ -1,7 +1,4 @@
-"""Contract every registered effect must meet (SPEC.md §2 and §6).
-
-Hand-written effects (delay, ring_mod) are tested here as soon as they exist.
-"""
+"""Contract every registered effect must meet (SPEC.md §2 and §6)."""
 
 import time
 
@@ -17,19 +14,19 @@ EXAMPLE_PARAMS = {
     "highpass": {"cutoff_hz": 300},
     "delay": {"time_ms": 30, "feedback": 0.4, "mix": 0.5},
     "ring_mod": {"freq_hz": 50, "mix": 0.7},
+    "pitch": {"semitones": 5},
+    "reverb": {"room_size": 0.6},
 }
 
 EFFECTS = sorted(EXAMPLE_PARAMS)
 
 
 def make(name: str):
-    if name not in REGISTRY:
-        pytest.skip(f"effect {name!r} is not implemented yet")
     return create_effect(name, EXAMPLE_PARAMS[name])
 
 
 def test_every_registered_effect_has_example_params():
-    assert set(REGISTRY) <= set(EXAMPLE_PARAMS), "add example params for new effects"
+    assert set(REGISTRY) == set(EXAMPLE_PARAMS), "add example params for new effects"
 
 
 @pytest.mark.parametrize("name", EFFECTS)
