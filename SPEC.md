@@ -173,8 +173,8 @@ Micrófono → salida sin transformar, midiendo la latencia.
 
 ### M1 — Voces sencillas (DSP)
 
-- [ ] `Effect`, `Chain`, registro de efectos, carga de presets con validación
-- [ ] `process_file` por bloques y `voicechange process in.wav out.wav --preset X`
+- [x] `Effect`, `Chain`, registro de efectos, carga de presets con validación
+- [x] `process_file` por bloques y `voicechange process in.wav out.wav --preset X`
 - [ ] Efectos: `gain`, `delay` ✋, `ring_mod` ✋, `lowpass`/`highpass`, `pitch` (pedalboard), `reverb` (pedalboard)
 - [ ] 4 presets: `robot`, `grave`, `ardilla`, `radio`
 - [ ] `voicechange run --preset X` en tiempo real, con cambio de preset por teclado sin cortar el stream

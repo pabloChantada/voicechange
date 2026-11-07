@@ -1,0 +1,11 @@
+name: radio
+description: Old radio / walkie-talkie (telephone band, 400-3400 Hz)
+chain:
+  - effect: highpass
+    cutoff_hz: 400
+    order: 4
+  - effect: lowpass
+    cutoff_hz: 3400
+    order: 4
+  - effect: gain
+    db: 3

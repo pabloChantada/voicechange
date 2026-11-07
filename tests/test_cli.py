@@ -101,3 +101,48 @@ def test_load_engine_reports_missing_engine(monkeypatch, capsys):
     with pytest.raises(typer.Exit):
         REAL_LOAD_ENGINE()
     assert "engine.py is not implemented yet" in capsys.readouterr().err
+
+
+def test_process_writes_the_output(tmp_path):
+    from conftest import make_sine
+
+    from voicechange.audio.io import read_wav, write_wav
+
+    write_wav(tmp_path / "in.wav", make_sine(440, 0.5))
+    result = runner.invoke(
+        cli.app,
+        ["process", str(tmp_path / "in.wav"), str(tmp_path / "out.wav"), "--preset", "radio"],
+    )
+    assert result.exit_code == 0, result.output
+    assert "Wrote" in result.output
+    assert read_wav(tmp_path / "out.wav").shape == (24_000, 1)
+
+
+def test_process_unknown_preset(tmp_path):
+    from conftest import make_sine
+
+    from voicechange.audio.io import write_wav
+
+    write_wav(tmp_path / "in.wav", make_sine(440, 0.1))
+    result = runner.invoke(
+        cli.app, ["process", str(tmp_path / "in.wav"), str(tmp_path / "o.wav"), "-p", "nope"]
+    )
+    assert result.exit_code == 1
+    assert "preset 'nope' not found" in result.output
+    assert not (tmp_path / "o.wav").exists()
+
+
+def test_process_missing_input(tmp_path):
+    result = runner.invoke(
+        cli.app, ["process", str(tmp_path / "x.wav"), str(tmp_path / "o.wav"), "-p", "radio"]
+    )
+    assert result.exit_code == 1
+    assert "input file not found" in result.output
+
+
+def test_process_rejects_bad_blocksize(tmp_path):
+    result = runner.invoke(
+        cli.app,
+        ["process", "a.wav", "b.wav", "-p", "radio", "--blocksize", "300"],
+    )
+    assert result.exit_code != 0

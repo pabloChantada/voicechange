@@ -9,7 +9,11 @@ authors = [
 requires-python = ">=3.11"
 dependencies = [
     "numpy>=2.4.6",
+    "pydantic>=2.14.2",
+    "pyyaml>=6.0.3",
+    "scipy>=1.17.1",
     "sounddevice>=0.5.6",
+    "soundfile>=0.14.0",
     "typer>=0.27.3",
 ]
 

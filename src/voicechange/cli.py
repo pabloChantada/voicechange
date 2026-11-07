@@ -1,9 +1,10 @@
-"""Command-line interface: `voicechange devices | run`."""
+"""Command-line interface: `voicechange devices | run | process`."""
 
 from __future__ import annotations
 
 import sys
 import time
+from pathlib import Path
 from typing import Annotated
 
 import typer
@@ -128,4 +129,39 @@ def run(
     typer.echo(
         f"\nStopped. Input overflows: {engine.input_overflows}, "
         f"output underflows: {engine.output_underflows}."
+    )
+
+
+@app.command()
+def process(
+    input_file: Annotated[Path, typer.Argument(help="Input .wav (any rate and channels).")],
+    output_file: Annotated[Path, typer.Argument(help="Output .wav (mono, 48 kHz).")],
+    preset: Annotated[str, typer.Option("--preset", "-p", help="Preset name or .yaml path.")],
+    blocksize: Annotated[
+        int, typer.Option(callback=_check_blocksize, help="Samples per block: 256, 512 or 1024.")
+    ] = 512,
+) -> None:
+    """Process a wav file with a preset, block by block as in real time."""
+    import soundfile as sf
+
+    from voicechange.audio.io import process_file
+    from voicechange.presets import PresetError, load_preset
+
+    if not input_file.is_file():
+        _fail(f"input file not found: {input_file}")
+        return
+    try:
+        voice = load_preset(preset)
+    except PresetError as exc:
+        _fail(str(exc))
+        return
+    try:
+        out = process_file(input_file, output_file, voice, blocksize)
+    except sf.LibsndfileError as exc:
+        _fail(f"cannot read {input_file}: {exc}")
+        return
+
+    typer.echo(
+        f"Wrote {output_file} ({len(out) / SAMPLERATE:.2f} s, preset {voice.voice_name}, "
+        f"peak {float(abs(out).max(initial=0)):.2f})."
     )
