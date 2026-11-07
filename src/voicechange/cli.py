@@ -1,11 +1,11 @@
-"""Command-line interface: `voicechange devices | run | process`."""
+"""Command-line interface: `voicechange devices | run | process | bench`."""
 
 from __future__ import annotations
 
 import sys
 import time
 from pathlib import Path
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 import typer
 
@@ -16,6 +16,9 @@ from voicechange.audio.devices import (
     list_devices,
     validate_pair,
 )
+
+if TYPE_CHECKING:
+    from voicechange.presets import Voice
 
 SAMPLERATE = 48_000
 BLOCKSIZES = (256, 512, 1024)
@@ -74,7 +77,7 @@ def _check_blocksize(value: int) -> int:
 
 
 def _load_engine() -> type:
-    """Import AudioEngine lazily: engine.py is hand-written and may not exist yet."""
+    """Import AudioEngine lazily: it needs PortAudio, which `devices --help` or tests may lack."""
     try:
         from voicechange.audio.engine import AudioEngine
     except ModuleNotFoundError as exc:
@@ -84,9 +87,57 @@ def _load_engine() -> type:
     return AudioEngine
 
 
-def _wait_until_interrupted() -> None:
+def _key_reader():
+    from voicechange.keyboard import KeyReader
+
+    return KeyReader()
+
+
+def _load_voices(preset: str | None) -> tuple[dict[str, Voice | None], Voice | None]:
+    """Build every voice up front (pitch takes ~50 ms), never while the stream runs.
+
+    Returns the key map ("0" = passthrough, "1".."9" = presets) and the initial voice.
+    """
+    from voicechange.presets import list_presets, load_preset
+
+    names = list_presets()[:9]
+    keymap: dict[str, Voice | None] = {"0": None}
+    for i, name in enumerate(names, start=1):
+        keymap[str(i)] = load_preset(name)
+    if preset is None:
+        return keymap, None
+    for voice in keymap.values():
+        if voice is not None and voice.voice_name == preset:
+            return keymap, voice
+    return keymap, load_preset(preset)  # a path, or a preset beyond key 9
+
+
+def _describe(voice: Voice | None) -> str:
+    if voice is None:
+        return "passthrough"
+    if not voice.latency_samples:
+        return voice.voice_name
+    return f"{voice.voice_name}, +{1000 * voice.latency_samples / SAMPLERATE:.0f} ms"
+
+
+def _control_loop(engine, keymap: dict[str, Voice | None], keys, poll_s: float = 0.05) -> None:
+    """Switch voices on key presses until q (or Ctrl+C)."""
     while True:
-        time.sleep(0.5)
+        key = keys.poll()
+        if key is None:
+            time.sleep(poll_s)
+            continue
+        key = key.lower()
+        if key in ("q", "\x03"):
+            return
+        if key in keymap:
+            voice = keymap[key]
+            if voice is engine.effect:
+                continue  # already active: resetting it here would race with the callback
+            if voice is not None:
+                voice.reset()  # before the swap: the callback is not using it yet
+            engine.set_effect(voice)
+            typer.echo(f"-> {_describe(voice)}")
 
 
 @app.command()
@@ -96,11 +147,23 @@ def run(
     blocksize: Annotated[
         int, typer.Option(callback=_check_blocksize, help="Samples per block: 256, 512 or 1024.")
     ] = 512,
+    preset: Annotated[
+        str | None,
+        typer.Option("--preset", "-p", help="Initial preset (name or .yaml). Default: none."),
+    ] = None,
 ) -> None:
-    """Passthrough from the input device to the output device. Ctrl+C to stop."""
+    """Real-time voice changer. Keys 1-9 switch preset, 0 = passthrough, q or Ctrl+C quits."""
+    from voicechange.presets import PresetError
+
     try:
         validate_pair(list_devices(), input_device, output_device, SAMPLERATE)
     except DeviceError as exc:
+        _fail(str(exc))
+        return
+
+    try:
+        keymap, voice = _load_voices(preset)
+    except PresetError as exc:
         _fail(str(exc))
         return
 
@@ -110,19 +173,22 @@ def run(
         output_device=output_device,
         blocksize=blocksize,
         samplerate=SAMPLERATE,
+        effect=voice,
     )
 
     budget_ms = 1000 * blocksize / SAMPLERATE
     try:
-        with engine:
+        with engine, _key_reader() as keys:
             lat_in, lat_out = engine.latency
             typer.echo(
                 f"Block: {blocksize} samples ({budget_ms:.1f} ms budget). "
                 f"Reported latency: in {1000 * lat_in:.1f} ms, out {1000 * lat_out:.1f} ms, "
                 f"total {1000 * (lat_in + lat_out):.1f} ms."
             )
-            typer.echo("Running passthrough. Press Ctrl+C to stop.")
-            _wait_until_interrupted()
+            typer.echo("Keys: " + ", ".join(f"{k} {_describe(v)}" for k, v in keymap.items()))
+            typer.echo("q or Ctrl+C to stop.")
+            typer.echo(f"-> {_describe(voice)}")
+            _control_loop(engine, keymap, keys)
     except KeyboardInterrupt:
         pass
 
@@ -130,6 +196,36 @@ def run(
         f"\nStopped. Input overflows: {engine.input_overflows}, "
         f"output underflows: {engine.output_underflows}."
     )
+
+
+@app.command()
+def bench(
+    blocksize: Annotated[
+        int, typer.Option(callback=_check_blocksize, help="Samples per block: 256, 512 or 1024.")
+    ] = 512,
+    seconds: Annotated[float, typer.Option(min=0.5, help="Seconds of test signal.")] = 5.0,
+    preset: Annotated[
+        list[str] | None, typer.Option("--preset", "-p", help="Preset(s) to measure. Default: all.")
+    ] = None,
+) -> None:
+    """Time per block and real-time factor of each preset (synthetic voice, no devices)."""
+    from voicechange.bench import bench_effect, format_results, synthetic_voice
+    from voicechange.presets import PresetError, list_presets, load_preset
+
+    names = preset or list_presets()
+    audio = synthetic_voice(seconds)
+    results = []
+    for name in names:
+        try:
+            voice = load_preset(name)
+        except PresetError as exc:
+            _fail(str(exc))
+            return
+        results.append(bench_effect(voice.voice_name, voice, audio, blocksize))
+    typer.echo(f"Block {blocksize} samples = {1000 * blocksize / SAMPLERATE:.2f} ms of audio.\n")
+    typer.echo(format_results(results))
+    if not all(r.ok for r in results):
+        raise typer.Exit(code=1)
 
 
 @app.command()

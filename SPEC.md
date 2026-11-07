@@ -122,6 +122,8 @@ voicechange/
 │   │   ├── pitch.py        # Rubber Band (ADR 0003)
 │   │   └── reverb.py       # pedalboard
 │   ├── presets.py          # cargar y validar YAML → Voice
+│   ├── keyboard.py         # teclas sin bloquear (cambio de preset en `run`)
+│   ├── bench.py            # tiempo por bloque y RTF de cada preset
 │   └── rvc/                # M2+
 ├── presets/*.yaml
 ├── tests/
@@ -177,7 +179,7 @@ Micrófono → salida sin transformar, midiendo la latencia.
 - [x] Efectos: `gain`, `delay`, `ring_mod`, `lowpass`/`highpass`, `pitch` (Rubber Band, ADR 0003), `reverb` (pedalboard)
 - [x] 4 presets: `robot`, `grave`, `ardilla`, `radio`
 - [ ] `voicechange run --preset X` en tiempo real, con cambio de preset por teclado sin cortar el stream
-- [ ] `voicechange bench`: tiempo medio por bloque y *real-time factor* de cada preset
+- [x] `voicechange bench`: tiempo medio por bloque y *real-time factor* de cada preset
 - **Aprendizaje:** filtros IIR, estado entre bloques, por qué el pitch shift es difícil (y qué hacen PSOLA y los phase vocoders)
 
 ### M2 — Voces de personaje, offline

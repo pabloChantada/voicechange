@@ -20,8 +20,10 @@ DEVICES = [
 class FakeEngine:
     instances: list["FakeEngine"] = []
 
-    def __init__(self, input_device, output_device, blocksize=512, samplerate=48_000):
+    def __init__(self, input_device, output_device, blocksize=512, samplerate=48_000, effect=None):
         self.args = (input_device, output_device, blocksize, samplerate)
+        self.effect = effect
+        self.switches = []
         self.latency = (0.010, 0.020)
         self.input_overflows = 3
         self.output_underflows = 1
@@ -35,9 +37,27 @@ class FakeEngine:
     def __exit__(self, *exc):
         self.exited = True
 
+    def set_effect(self, effect):
+        self.effect = effect
+        self.switches.append(None if effect is None else effect.voice_name)
 
-def _interrupt():
-    raise KeyboardInterrupt
+
+class FakeKeys:
+    """Scripted key presses; Ctrl+C when the script runs out."""
+
+    script: list[str | None] = []
+
+    def __enter__(self):
+        self.keys = list(FakeKeys.script)
+        return self
+
+    def __exit__(self, *exc):
+        pass
+
+    def poll(self):
+        if not self.keys:
+            raise KeyboardInterrupt
+        return self.keys.pop(0)
 
 
 @pytest.fixture(autouse=True)
@@ -45,7 +65,8 @@ def fake_system(monkeypatch):
     FakeEngine.instances.clear()
     monkeypatch.setattr(cli, "list_devices", lambda: DEVICES)
     monkeypatch.setattr(cli, "_load_engine", lambda: FakeEngine)
-    monkeypatch.setattr(cli, "_wait_until_interrupted", _interrupt)
+    monkeypatch.setattr(cli, "_key_reader", FakeKeys)
+    FakeKeys.script = []
 
 
 def test_devices_shows_wasapi_only_by_default():
@@ -94,6 +115,76 @@ def test_run_rejects_mixed_host_apis():
     assert result.exit_code == 1
     assert "same host API" in result.output
     assert not FakeEngine.instances
+
+
+def test_run_starts_with_the_requested_preset():
+    result = runner.invoke(cli.app, ["run", "-i", "1", "-o", "2", "--preset", "grave"])
+    assert result.exit_code == 0, result.output
+    (engine,) = FakeEngine.instances
+    assert engine.effect.voice_name == "grave"
+    assert "-> grave, +" in result.output
+
+
+def test_run_without_preset_is_passthrough():
+    result = runner.invoke(cli.app, ["run", "-i", "1", "-o", "2"])
+    assert result.exit_code == 0, result.output
+    assert FakeEngine.instances[0].effect is None
+    assert "-> passthrough" in result.output
+
+
+def test_run_switches_presets_with_keys():
+    # Presets are listed alphabetically: 1 ardilla, 2 grave, 3 radio, 4 robot.
+    FakeKeys.script = ["2", None, "x", "4", "0", "Q"]
+    result = runner.invoke(cli.app, ["run", "-i", "1", "-o", "2"])
+    assert result.exit_code == 0, result.output
+    (engine,) = FakeEngine.instances
+    assert engine.switches == ["grave", "robot", None]
+    assert "1 ardilla" in result.output and "0 passthrough" in result.output
+    assert "Stopped." in result.output
+
+
+def test_run_resets_a_voice_before_switching_to_it(monkeypatch):
+    from voicechange.presets import Voice
+
+    resets = []
+    monkeypatch.setattr(Voice, "reset", lambda self: resets.append(self.voice_name))
+    FakeKeys.script = ["3", "q"]
+    runner.invoke(cli.app, ["run", "-i", "1", "-o", "2"])
+    assert resets == ["radio"]
+
+
+def test_run_ignores_the_key_of_the_active_voice(monkeypatch):
+    from voicechange.presets import Voice
+
+    resets = []
+    monkeypatch.setattr(Voice, "reset", lambda self: resets.append(self.voice_name))
+    FakeKeys.script = ["2", "2", "0", "0", "q"]
+    runner.invoke(cli.app, ["run", "-i", "1", "-o", "2"])
+    assert FakeEngine.instances[0].switches == ["grave", None]
+    assert resets == ["grave"]
+
+
+def test_run_unknown_preset():
+    result = runner.invoke(cli.app, ["run", "-i", "1", "-o", "2", "-p", "nope"])
+    assert result.exit_code == 1
+    assert "preset 'nope' not found" in result.output
+    assert not FakeEngine.instances
+
+
+def test_bench_reports_every_preset():
+    result = runner.invoke(cli.app, ["bench", "--seconds", "1"])
+    assert result.exit_code == 0, result.output
+    for name in ("ardilla", "grave", "radio", "robot"):
+        assert name in result.output
+    assert "SLOW" not in result.output
+
+
+def test_bench_single_preset_and_unknown():
+    result = runner.invoke(cli.app, ["bench", "--seconds", "1", "-p", "radio"])
+    assert result.exit_code == 0
+    assert "robot" not in result.output
+    result = runner.invoke(cli.app, ["bench", "--seconds", "1", "-p", "nope"])
+    assert result.exit_code == 1
 
 
 def test_load_engine_reports_missing_engine(monkeypatch, capsys):

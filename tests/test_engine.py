@@ -1,4 +1,4 @@
-"""Contract tests for the hand-written `audio/engine.py` (M0).
+"""Contract tests for `audio/engine.py`.
 
 These call `AudioEngine._callback` directly with fake buffers, so they need no
 audio device. The whole module is skipped until engine.py exists.
@@ -110,6 +110,53 @@ def test_callback_is_fast():
         engine._callback(block, out, 256, None, FakeStatus())
     per_block_ms = 1000 * (time.perf_counter() - start) / n
     assert per_block_ms < 0.1
+
+
+class Halve:
+    """Minimal effect for engine tests: multiplies by 0.5."""
+
+    latency_samples = 0
+
+    def __init__(self):
+        self.calls = 0
+
+    def process(self, block):
+        self.calls += 1
+        return block * np.float32(0.5)
+
+
+def test_callback_applies_the_effect(sine):
+    effect = Halve()
+    engine = AudioEngine(0, 1, blocksize=512, samplerate=48_000, effect=effect)
+    indata = sine(440, 512 / 48_000)
+    np.testing.assert_allclose(call(engine, indata), indata * 0.5)
+    assert effect.calls == 1
+
+
+def test_set_effect_switches_between_blocks(sine):
+    engine = make_engine()
+    indata = sine(440, 256 / 48_000)
+    np.testing.assert_array_equal(call(engine, indata), indata)
+    engine.set_effect(Halve())
+    np.testing.assert_allclose(call(engine, indata), indata * 0.5)
+    engine.set_effect(None)
+    np.testing.assert_array_equal(call(engine, indata), indata)
+
+
+@pytest.mark.parametrize("name", ["radio", "robot", "grave", "ardilla"])
+def test_callback_with_presets_is_fast_and_safe(name):
+    from voicechange.presets import load_preset
+
+    engine = AudioEngine(0, 1, blocksize=512, samplerate=48_000, effect=load_preset(name))
+    block = np.random.default_rng(0).uniform(-0.5, 0.5, (512, 1)).astype(np.float32)
+    out = np.zeros_like(block)
+    n = 300
+    start = time.perf_counter()
+    for _ in range(n):
+        engine._callback(block, out, 512, None, FakeStatus())
+    per_block_ms = 1000 * (time.perf_counter() - start) / n
+    assert per_block_ms < 2.7  # SPEC §6
+    assert out.dtype == np.float32 and np.all(np.isfinite(out)) and np.abs(out).max() <= 1.0
 
 
 @pytest.mark.audio_device

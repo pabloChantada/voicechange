@@ -16,6 +16,7 @@ uv run pytest -q -m "not audio_device and not gpu"   # lo mismo que CI
 uv run ruff check . && uv run ruff format .
 uv run voicechange devices                     # listar dispositivos
 uv run voicechange process tests/fixtures/voice.wav out/<nombre>.wav --preset <preset>
+uv run voicechange run -i N -o M --preset robot   # tiempo real; teclas 1-9 preset, 0 passthrough, q salir
 uv run voicechange bench                       # rendimiento por preset
 ```
 

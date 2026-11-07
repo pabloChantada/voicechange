@@ -1,16 +1,27 @@
-# HAND-WRITTEN: Chantada
+"""Full-duplex audio stream: microphone -> effect -> output, driven by a callback."""
 
 from __future__ import annotations
+
+from typing import TYPE_CHECKING
 
 import numpy as np
 import sounddevice as sd
 
+if TYPE_CHECKING:
+    from voicechange.effects import Effect
+
 
 class AudioEngine:
     def __init__(
-        self, input_device: int, output_device: int, blocksize: int = 512, samplerate: int = 48000
+        self,
+        input_device: int,
+        output_device: int,
+        blocksize: int = 512,
+        samplerate: int = 48000,
+        effect: Effect | None = None,
     ):
         self.stream: sd.Stream | None = None
+        self.effect = effect  # None = passthrough
         self.input_device = input_device
         self.output_device = output_device
         self.blocksize = blocksize
@@ -38,6 +49,15 @@ class AudioEngine:
             self.stream.close()
             self.stream = None
 
+    def set_effect(self, effect: Effect | None) -> None:
+        """Switch effect without stopping the stream.
+
+        Build and `reset()` the effect beforehand: here we only swap a reference,
+        which is atomic in Python, so the callback never waits for a lock. The
+        callback uses either the old or the new effect for a whole block.
+        """
+        self.effect = effect
+
     @property
     def latency(self) -> tuple[float, float]:
         # (input, output) latency in seconds, as reported by the open stream
@@ -54,8 +74,12 @@ class AudioEngine:
         time,
         status: sd.CallbackFlags,
     ):
-        # This is the callback function that will be called by the audio stream periodically
-        outdata[:] = indata  # For now, just pass the input directly to output
+        # Real-time thread: no I/O, locks or heavy allocation here (see CLAUDE.md).
+        effect = self.effect  # read once so a switch never splits a block
+        if effect is None:
+            outdata[:] = indata
+        else:
+            outdata[:] = effect.process(indata)
 
         if not status:
             return
