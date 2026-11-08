@@ -24,6 +24,8 @@ SAMPLERATE = 48_000
 BLOCKSIZES = (256, 512, 1024)
 
 app = typer.Typer(help="Real-time voice changer.", no_args_is_help=True)
+rvc_app = typer.Typer(help="Character voices (RVC models).", no_args_is_help=True)
+app.add_typer(rvc_app, name="rvc")
 
 
 @app.callback()
@@ -261,3 +263,31 @@ def process(
         f"Wrote {output_file} ({len(out) / SAMPLERATE:.2f} s, preset {voice.voice_name}, "
         f"peak {float(abs(out).max(initial=0)):.2f})."
     )
+
+
+@rvc_app.command("download")
+def rvc_download() -> None:
+    """Download the base weights RVC needs (ContentVec, RMVPE, ~560 MB) into models/."""
+    from voicechange.rvc.weights import MODELS_DIR, WeightsError, download, missing
+
+    todo = missing()
+    if not todo:
+        typer.echo(f"All base weights are already in {MODELS_DIR}.")
+        return
+    for weight in todo:
+        typer.echo(f"Downloading {weight.remote} ({weight.size / 1e6:.0f} MB)...")
+        last = [-1]
+
+        def progress(done: int, total: int, last: list[int] = last) -> None:
+            pct = 100 * done // total
+            if pct // 10 != last[0] // 10:
+                last[0] = pct
+                typer.echo(f"  {pct}%")
+
+        try:
+            path = download(weight, progress=progress)
+        except WeightsError as exc:
+            _fail(str(exc))
+            return
+        typer.echo(f"  OK -> {path}")
+    typer.echo("Done.")
