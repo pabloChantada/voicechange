@@ -185,13 +185,14 @@ Micrófono → salida sin transformar, midiendo la latencia.
 ### M2 — Voces de personaje, offline
 
 - [x] ADR: qué implementación de inferencia RVC usar → código propio adaptado de Applio; entrenamiento con Applio (ADR 0004)
-- [ ] `voicechange process in.wav out.wav --model models/X.pth [--index X.index] --pitch N`
-- [ ] Funciona en GPU (CUDA) con fallback claro si no hay GPU
-- [ ] Al menos un modelo de personaje que suene reconocible (juicio de Chantada)
+- [x] `voicechange process in.wav out.wav --model models/X.pth [--index X.index] --pitch N`
+- [x] Funciona en GPU (CUDA) con fallback claro si no hay GPU
+- [x] Validado con un modelo real (voz de Chantada, `my_voices_test`): suena igual que en Applio. El modelo de personaje pasa a M5
 - **Aprendizaje:** pipeline de RVC (extractor de contenido tipo HuBERT/ContentVec → f0 → generador), por qué hay que remuestrear (16 kHz ↔ 40/48 kHz)
 
 ### M3 — Voces de personaje en tiempo real
 
+- [ ] `voicechange latency`: mide la latencia de ida y vuelta (salida → entrada) para comprobar el objetivo con números
 - [ ] RVC en un hilo aparte con buffers circulares; el callback nunca espera
 - [ ] Troceado con solape y crossfade para que no haya clics entre chunks
 - [ ] Latencia total medida < 300 ms en la GPU de Chantada
@@ -204,6 +205,15 @@ Micrófono → salida sin transformar, midiendo la latencia.
 - [ ] Tecla global para activar o desactivar el efecto (push-to-talk / toggle)
 - [ ] Recuerda los dispositivos y la última voz usada
 - Tecnología por decidir en un ADR (PySide6, Tauri, app de bandeja...)
+
+### M5 — Modelos de personaje
+
+Independiente de M3 y M4: un modelo nuevo funciona en `process` y `run` sin tocar código.
+
+- [ ] ADR: de dónde sale el audio de entrenamiento (archivos del juego o vídeos) y cómo se limpia
+- [ ] `voicechange dataset`: convierte a wav, quita silencios, trocea en clips de 3–10 s y descarta los que tengan música o efectos
+- [ ] Al menos un modelo de personaje entrenado en Applio que suene reconocible (juicio de Chantada)
+- [ ] README: cómo entrenar un modelo y pasarlo entre amigos sin publicarlo
 
 ---
 
