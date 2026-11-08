@@ -18,6 +18,8 @@ uv run voicechange devices                     # listar dispositivos
 uv run voicechange process tests/fixtures/voice.wav out/<nombre>.wav --preset <preset>
 uv run voicechange run -i N -o M --preset robot   # tiempo real; teclas 1-9 preset, 0 passthrough, q salir
 uv run voicechange bench                       # rendimiento por preset
+uv run voicechange rvc download                # pesos base de RVC (ContentVec, RMVPE) en models/
+uv run voicechange process in.wav out/x.wav -m models/<m>.pth --pitch N   # voz de personaje (RVC)
 ```
 
 ## Reglas de arquitectura (no negociables)
@@ -47,5 +49,6 @@ Tú no puedes oír el audio, así que:
 
 ## Límites
 
+- `src/voicechange/rvc/vendor/` es código copiado de Applio (ver su `NOTICE`): no lo reformatees ni lo cambies salvo lo mínimo, y apunta cada cambio en `NOTICE`.
 - `models/` y `out/` no se suben al repo. Nunca hagas commit de modelos ni de audio extraído de juegos.
 - No descargues modelos ni datasets sin preguntar.

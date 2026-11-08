@@ -230,24 +230,107 @@ def bench(
         raise typer.Exit(code=1)
 
 
+def _find_index(model_path: Path) -> Path | None:
+    """Applio writes the .index next to the .pth: use it if there is exactly one."""
+    candidates = sorted(model_path.parent.glob("*.index"))
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _convert_with_model(
+    input_file: Path,
+    output_file: Path,
+    model: Path,
+    index: Path | None,
+    params,
+    device: str,
+) -> None:
+    from voicechange.audio.io import read_wav, write_wav
+    from voicechange.rvc.converter import VoiceConverter
+    from voicechange.rvc.features import WeightsMissingError
+    from voicechange.rvc.model import ModelError, pick_device
+
+    if index is None:
+        index = _find_index(model)
+        if index is not None:
+            typer.echo(f"Using index {index}")
+    elif not index.is_file():
+        _fail(f"index file not found: {index}")
+        return
+    try:
+        dev = pick_device(None if device == "auto" else device)
+    except ModelError as exc:
+        _fail(str(exc))
+        return
+    if dev.type == "cpu":
+        typer.echo("No CUDA GPU in use: converting on CPU (slow).")
+    try:
+        converter = VoiceConverter.from_files(model, index, device=str(dev))
+    except (ModelError, WeightsMissingError) as exc:
+        _fail(str(exc))
+        return
+    audio = read_wav(input_file)
+    start = time.perf_counter()
+    out = converter.convert(audio, params)
+    elapsed = time.perf_counter() - start
+    write_wav(output_file, out)
+    duration = len(out) / SAMPLERATE
+    typer.echo(
+        f"Wrote {output_file} ({duration:.2f} s, model {model.stem}, {dev.type}, "
+        f"{elapsed:.1f} s to convert, peak {float(abs(out).max(initial=0)):.2f})."
+    )
+
+
 @app.command()
 def process(
     input_file: Annotated[Path, typer.Argument(help="Input .wav (any rate and channels).")],
     output_file: Annotated[Path, typer.Argument(help="Output .wav (mono, 48 kHz).")],
-    preset: Annotated[str, typer.Option("--preset", "-p", help="Preset name or .yaml path.")],
+    preset: Annotated[
+        str | None, typer.Option("--preset", "-p", help="DSP preset name or .yaml path.")
+    ] = None,
+    model: Annotated[
+        Path | None, typer.Option("--model", "-m", help="RVC model (.pth) for a character voice.")
+    ] = None,
+    index: Annotated[
+        Path | None,
+        typer.Option(help="RVC .index file. Default: the only .index next to the model, if any."),
+    ] = None,
+    pitch: Annotated[
+        float, typer.Option(min=-24, max=24, help="RVC: semitones to shift your pitch.")
+    ] = 0.0,
+    index_rate: Annotated[
+        float, typer.Option(min=0, max=1, help="RVC: how much to use the .index (0-1).")
+    ] = 0.75,
+    protect: Annotated[
+        float, typer.Option(min=0, max=0.5, help="RVC: protect consonants/breaths (0-0.5).")
+    ] = 0.33,
+    device: Annotated[str, typer.Option(help="RVC: auto, cuda or cpu.")] = "auto",
     blocksize: Annotated[
         int, typer.Option(callback=_check_blocksize, help="Samples per block: 256, 512 or 1024.")
     ] = 512,
 ) -> None:
-    """Process a wav file with a preset, block by block as in real time."""
+    """Process a wav file with a DSP preset (block by block) or an RVC model."""
     import soundfile as sf
 
     from voicechange.audio.io import process_file
     from voicechange.presets import PresetError, load_preset
 
+    if (preset is None) == (model is None):
+        _fail("use exactly one of --preset or --model")
+        return
     if not input_file.is_file():
         _fail(f"input file not found: {input_file}")
         return
+
+    if model is not None:
+        from voicechange.rvc.converter import ConversionParams
+
+        params = ConversionParams(pitch=pitch, index_rate=index_rate, protect=protect)
+        try:
+            _convert_with_model(input_file, output_file, model, index, params, device)
+        except sf.LibsndfileError as exc:
+            _fail(f"cannot read {input_file}: {exc}")
+        return
+
     try:
         voice = load_preset(preset)
     except PresetError as exc:

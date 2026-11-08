@@ -1,0 +1,15 @@
+Code in this directory is copied from Applio (https://github.com/IAHispano/Applio),
+commit 6d5d9511b7e719b1f613362bc767e841ad72fa72 (2026-11-04), under the MIT license
+(see LICENSE in this directory). Applio itself builds on RVC-Project's
+Retrieval-based-Voice-Conversion-WebUI (MIT).
+
+Files: rvc/lib/algorithm/{commons,attentions,encoders,modules,normalization,
+residuals,synthesizers}.py, rvc/lib/algorithm/generators/{hifigan,hifigan_nsf,
+hifigan_mrf,refinegan}.py, rvc/lib/predictors/{RMVPE,chunking}.py.
+
+Local changes (keep them minimal so upstream diffs stay readable):
+- Imports rewritten from `rvc.lib.*` to `voicechange.rvc.vendor.*`.
+- synthesizers.py: RefineGAN generator imported lazily (it needs torchaudio);
+  removed the "Using <vocoder> vocoder" print.
+
+This directory is excluded from ruff on purpose.

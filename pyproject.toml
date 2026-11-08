@@ -8,6 +8,8 @@ authors = [
 ]
 requires-python = ">=3.11"
 dependencies = [
+    "faiss-cpu>=1.15.1",
+    "librosa>=0.11.0",
     "numpy>=2.4.6",
     "pedalboard>=0.9.26",
     "pydantic>=2.14.2",
@@ -16,6 +18,8 @@ dependencies = [
     "scipy>=1.17.1",
     "sounddevice>=0.5.6",
     "soundfile>=0.14.0",
+    "torch>=2.14.1,<2.15",
+    "transformers>=5.22.2",
     "typer>=0.27.3",
 ]
 
@@ -28,7 +32,6 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
-    "librosa>=0.11.0",
     "pytest>=9.2.0",
     "ruff>=0.17.3",
 ]
@@ -36,6 +39,7 @@ dev = [
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+extend-exclude = ["src/voicechange/rvc/vendor"]  # copied from Applio, see its NOTICE
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
@@ -46,3 +50,21 @@ markers = [
     "audio_device: needs real audio devices (skipped in CI)",
     "gpu: needs a CUDA GPU (skipped in CI)",
 ]
+
+# torch: CUDA build on Windows (where RVC runs on the GPU), CPU build elsewhere
+# (WSL, CI) to keep installs small. See ADR 0004.
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cu130", marker = "sys_platform == 'win32'" },
+    { index = "pytorch-cpu", marker = "sys_platform != 'win32'" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true

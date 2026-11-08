@@ -237,3 +237,81 @@ def test_process_rejects_bad_blocksize(tmp_path):
         ["process", "a.wav", "b.wav", "-p", "radio", "--blocksize", "300"],
     )
     assert result.exit_code != 0
+
+
+def test_process_needs_exactly_one_of_preset_or_model(tmp_path):
+    result = runner.invoke(cli.app, ["process", "a.wav", "b.wav"])
+    assert result.exit_code == 1 and "exactly one" in result.output
+    result = runner.invoke(cli.app, ["process", "a.wav", "b.wav", "-p", "radio", "-m", "x.pth"])
+    assert result.exit_code == 1 and "exactly one" in result.output
+
+
+def _fake_rvc(monkeypatch):
+    """Replace the RVC converter with one using fake features (no downloads)."""
+    from rvc_fakes import ConstantPitch, FakeEmbedder
+
+    from voicechange.rvc import converter as conv
+    from voicechange.rvc.model import load_model
+
+    def from_files(cls, model_path, index_path=None, device=None, models_dir=None):
+        index = conv.FeatureIndex(index_path) if index_path else None
+        return cls(load_model(model_path, "cpu"), FakeEmbedder(), ConstantPitch(), index)
+
+    monkeypatch.setattr(conv.VoiceConverter, "from_files", classmethod(from_files))
+
+
+def test_process_with_model(tmp_path, monkeypatch):
+    from conftest import make_harmonic
+    from rvc_fakes import save_fake_model
+
+    from voicechange.audio.io import read_wav, write_wav
+
+    _fake_rvc(monkeypatch)
+    model = save_fake_model(tmp_path / "voice.pth")
+    write_wav(tmp_path / "in.wav", make_harmonic(150, 0.5))
+    result = runner.invoke(
+        cli.app,
+        ["process", str(tmp_path / "in.wav"), str(tmp_path / "out.wav"),
+         "-m", str(model), "--pitch", "3", "--device", "cpu"],
+    )  # fmt: skip
+    assert result.exit_code == 0, result.output
+    assert "model voice, cpu" in result.output
+    assert read_wav(tmp_path / "out.wav").shape == (24_000, 1)
+
+
+def test_process_model_picks_up_the_index_next_to_it(tmp_path, monkeypatch):
+    import faiss
+    import numpy as np
+    from conftest import make_harmonic
+    from rvc_fakes import save_fake_model
+
+    from voicechange.audio.io import write_wav
+
+    _fake_rvc(monkeypatch)
+    model = save_fake_model(tmp_path / "voice.pth")
+    index = faiss.IndexFlatL2(768)
+    index.add(np.random.default_rng(0).standard_normal((20, 768)).astype(np.float32))
+    faiss.write_index(index, str(tmp_path / "added_voice.index"))
+    write_wav(tmp_path / "in.wav", make_harmonic(150, 0.3))
+    result = runner.invoke(
+        cli.app,
+        ["process", str(tmp_path / "in.wav"), str(tmp_path / "o.wav"), "-m", str(model),
+         "--device", "cpu"],
+    )  # fmt: skip
+    assert result.exit_code == 0, result.output
+    assert "Using index" in result.output and "added_voice.index" in result.output
+
+
+def test_process_model_errors(tmp_path):
+    from conftest import make_harmonic
+
+    from voicechange.audio.io import write_wav
+
+    write_wav(tmp_path / "in.wav", make_harmonic(150, 0.1))
+    args = ["process", str(tmp_path / "in.wav"), str(tmp_path / "o.wav"), "--device", "cpu"]
+    result = runner.invoke(cli.app, [*args, "-m", str(tmp_path / "nope.pth")])
+    assert result.exit_code == 1 and "model file not found" in result.output
+    result = runner.invoke(cli.app, [*args, "-m", "x.pth", "--index", str(tmp_path / "n.index")])
+    assert result.exit_code == 1 and "index file not found" in result.output
+    result = runner.invoke(cli.app, [*args, "-m", "x.pth", "--pitch", "30"])
+    assert result.exit_code != 0
