@@ -151,7 +151,7 @@ voicechange/
 | CLI | `typer` | Rápido de escribir y autodocumentado |
 | Tests | `pytest` | — |
 | Lint/format | `ruff` | — |
-| ML (M2+) | `torch` (CUDA) + inferencia RVC (por decidir en ADR) | — |
+| ML (M2+) | `torch` (CUDA), `transformers` (ContentVec), `faiss-cpu` (index); inferencia propia adaptada de Applio | ADR 0004. Entrenamiento con Applio, fuera de la app |
 | Salida virtual | VB-Audio Virtual Cable (externo) | Enviar la voz a Discord o al juego |
 
 ---
@@ -184,7 +184,7 @@ Micrófono → salida sin transformar, midiendo la latencia.
 
 ### M2 — Voces de personaje, offline
 
-- [ ] ADR: qué implementación de inferencia RVC usar (código propio mínimo, paquete existente, o adaptar el de un proyecto de referencia)
+- [x] ADR: qué implementación de inferencia RVC usar → código propio adaptado de Applio; entrenamiento con Applio (ADR 0004)
 - [ ] `voicechange process in.wav out.wav --model models/X.pth [--index X.index] --pitch N`
 - [ ] Funciona en GPU (CUDA) con fallback claro si no hay GPU
 - [ ] Al menos un modelo de personaje que suene reconocible (juicio de Chantada)
@@ -245,14 +245,15 @@ Los agentes no pueden oír el resultado. Por eso cada cosa tiene que poder compr
 
 ## 8. Consideraciones
 
-- **Voces de LoL:** el audio y los personajes son de Riot, y las voces son de actores reales. Los modelos entrenados con ese audio son **solo de uso personal**: no se suben al repo ni se distribuyen. Las demos públicas (README, vídeo) usan presets DSP o la voz de Chantada.
+- **Voces de LoL:** el audio y los personajes son de Riot, y las voces son de actores reales. Los modelos entrenados con ese audio se pueden pasar **en privado a amigos**, pero **nunca** se suben al repo, a releases ni a ningún sitio público. Las demos públicas (README, vídeo) usan presets DSP o la voz de Chantada.
 - **Uso responsable:** sin funciones pensadas para suplantar a personas reales.
-- **Licencias:** comprobar la licencia de cualquier código de inferencia RVC que se adapte y respetarla.
+- **Licencias:** la inferencia RVC está adaptada de Applio (MIT, aviso en `src/voicechange/rvc/NOTICE`). `pylibrb` (GPLv2) y `pedalboard` (GPLv3): al pasar el programa a otros, se pasa también el código (el repo).
+- **Distribución:** voicechange se comparte con amigos (Windows + GPU NVIDIA para voces de personaje). Instalación con `uv sync` y README; `.exe` a decidir en M4.
 
 ---
 
 ## 9. Preguntas abiertas
 
-- [ ] Implementación de inferencia RVC (M2, ADR)
+- [x] Implementación de inferencia RVC (M2, ADR 0004)
 - [ ] Tecnología de la interfaz (M4, ADR)
 - [ ] ¿Detección de voz (VAD/noise gate) antes de los efectos para no procesar silencio y ruido de fondo?
