@@ -37,6 +37,7 @@ from voicechange.rvc.features import FEATURE_RATE, HOP
 FRAME_S = HOP / FEATURE_RATE  # 10 ms: every length is a whole number of frames
 FRAME_48K = int(SAMPLERATE * FRAME_S)  # 480 samples
 SEARCH_FRAMES = 1  # SOLA search window: 10 ms, as Applio and RVC WebUI
+STAGES = ("f0", "features", "synthesis")  # what `StreamingConverter.stage_s` times
 
 
 @dataclass(frozen=True)
@@ -123,6 +124,7 @@ class StreamingConverter:
         self.tail = np.zeros(self.cf, dtype=np.float32)  # held back for the next crossfade
         self._hp_state = np.zeros((len(self._highpass), 2))
         self.gated = False  # whether the last chunk was skipped as silence
+        self.stage_s = np.zeros(len(STAGES))  # seconds spent in each stage since reset
         if self.conversion.seed is not None:
             torch.manual_seed(self.conversion.seed)
 
@@ -132,13 +134,20 @@ class StreamingConverter:
         The lookahead at the end of the window is synthesized too and thrown away.
         """
         s = self.stream
+        t0 = time.perf_counter()
         x = resample(self.window.astype(np.float64), SAMPLERATE, FEATURE_RATE)
         pitch, pitchf = self.vc._f0(x, self.conversion.pitch)
+        t1 = time.perf_counter()
         feats, pitch, pitchf = self.vc._prepare(x, pitch, pitchf, self.conversion, self.frames)
+        t2 = time.perf_counter()
         y = self.vc._synthesize(feats, pitch, pitchf, skip_head=s.extra_frames)
         y = resample(y, self.vc.model.sample_rate, SAMPLERATE)
         n = self.cf + self.search + self.chunk
-        return np.pad(y, (0, max(0, n - len(y))))[:n].astype(np.float32)
+        y = np.pad(y, (0, max(0, n - len(y))))[:n].astype(np.float32)
+        # On CUDA each stage ends by copying to the CPU, which waits for the GPU
+        # (features only when there is an index; otherwise its time lands in synthesis).
+        self.stage_s += (t1 - t0, t2 - t1, time.perf_counter() - t2)
+        return y
 
     def process_chunk(self, chunk: np.ndarray) -> np.ndarray:
         """Convert exactly `self.chunk` new samples (1-D float32). Returns as many."""

@@ -326,6 +326,7 @@ def bench(
         # Gate off: the synthetic voice is loud anyway, but time every chunk regardless.
         stream = _stream_params(block_ms, crossfade_ms, extra_ms, lookahead_ms, margin_ms, -200.0)
         sc = StreamingConverter(_load_converter(model, index, device), stream=stream)
+        typer.echo(_torch_device_info(sc.vc.device))
         sc.warmup()
         result = bench_rvc(sc, audio)
         callback_ms = 1000 * blocksize / SAMPLERATE
@@ -347,6 +348,13 @@ def bench(
     typer.echo(format_results(results))
     if not all(r.ok for r in results):
         raise typer.Exit(code=1)
+
+
+def _torch_device_info(device) -> str:
+    import torch
+
+    name = torch.cuda.get_device_name(device) if device.type == "cuda" else "CPU"
+    return f"Device: {device} ({name}), torch {torch.__version__}."
 
 
 def _find_index(model_path: Path) -> Path | None:

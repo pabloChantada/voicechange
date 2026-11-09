@@ -381,5 +381,7 @@ def test_bench_with_model(tmp_path, monkeypatch):
     result = runner.invoke(cli.app, [*args, "--margin-ms", "5000"])
     assert result.exit_code == 0, result.output
     assert "Chunk 60 ms" in result.output and "OK" in result.output
+    assert "Device: cpu (CPU), torch" in result.output
+    assert "Mean per stage (ms): f0 " in result.output
     result = runner.invoke(cli.app, [*args, "--margin-ms", "0"])
     assert result.exit_code == 1 and "SLOW" in result.output

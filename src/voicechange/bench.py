@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -92,6 +92,7 @@ class RVCBenchResult:
     mean_ms: float
     p99_ms: float
     max_ms: float
+    stages_ms: dict[str, float] = field(default_factory=dict)  # mean per chunk
 
     @property
     def rtf(self) -> float:
@@ -103,22 +104,27 @@ class RVCBenchResult:
 
     def format(self, callback_ms: float) -> str:
         verdict = "OK" if self.ok(callback_ms) else "SLOW: raise --margin-ms or --block-ms"
+        stages = ", ".join(f"{name} {ms:.1f}" for name, ms in self.stages_ms.items())
         return (
             f"Chunk {self.chunk_ms:.0f} ms: {self.mean_ms:.1f} ms mean, {self.p99_ms:.1f} p99, "
             f"{self.max_ms:.1f} max (RTF {self.rtf:.2f}).\n"
-            f"Needs p99 + callback block ({callback_ms:.1f} ms) <= margin "
+            + (f"Mean per stage (ms): {stages}.\n" if stages else "")
+            + f"Needs p99 + callback block ({callback_ms:.1f} ms) <= margin "
             f"({self.margin_ms:.0f} ms): {verdict}"
         )
 
 
 def bench_rvc(sc: StreamingConverter, audio: np.ndarray, warmup: int = 3) -> RVCBenchResult:
     """Time `sc.process_chunk` over `audio`. Disable the silence gate to time the model."""
+    from voicechange.rvc.realtime import STAGES
+
     sc.reset()
     x = audio[:, 0]
     chunks = [x[i : i + sc.chunk] for i in range(0, len(x) - sc.chunk + 1, sc.chunk)]
     for chunk in chunks[:warmup]:
         sc.process_chunk(chunk)
     times = np.empty(len(chunks))
+    sc.stage_s[:] = 0
     for i, chunk in enumerate(chunks):
         start = time.perf_counter()
         sc.process_chunk(chunk)
@@ -130,4 +136,5 @@ def bench_rvc(sc: StreamingConverter, audio: np.ndarray, warmup: int = 3) -> RVC
         mean_ms=float(ms.mean()),
         p99_ms=float(np.percentile(ms, 99)),
         max_ms=float(ms.max()),
+        stages_ms=dict(zip(STAGES, (1000 * sc.stage_s / len(chunks)).tolist(), strict=True)),
     )
