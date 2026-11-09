@@ -5,6 +5,7 @@ __pycache__/
 .ruff_cache/
 dist/
 
-# Listening outputs and RVC models never go to the repo
+# Input audio, listening outputs and RVC models never go to the repo
+in/
 out/
 models/
