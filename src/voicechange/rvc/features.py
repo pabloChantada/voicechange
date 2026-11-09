@@ -13,6 +13,7 @@ import numpy as np
 import torch
 from torch import nn
 
+from voicechange.rvc.cudagraph import Graphed
 from voicechange.rvc.weights import MODELS_DIR
 
 FEATURE_RATE = 16_000
@@ -54,11 +55,12 @@ class ContentVec:
             self.model = HubertModelWithFinalProj.from_pretrained(str(path))
         self.model = self.model.float().to(device).eval()
         self.device = device
+        self.graphed = Graphed(lambda x: self.model(x)["last_hidden_state"], "features")
 
     @torch.no_grad()
     def __call__(self, audio: np.ndarray, version: str = "v2") -> torch.Tensor:
         x = torch.from_numpy(np.ascontiguousarray(audio, dtype=np.float32)).view(1, -1)
-        feats = self.model(x.to(self.device))["last_hidden_state"]
+        feats = self.graphed(x.to(self.device))
         if version == "v1":
             feats = self.model.final_proj(feats[0]).unsqueeze(0)
         return feats
@@ -75,6 +77,9 @@ class Rmvpe:
         path = _require(models_dir / "predictors" / "rmvpe.pt")
         logging.getLogger("librosa").setLevel(logging.ERROR)
         self.predictor = RMVPE0Predictor(str(path), device=str(device))
+        # The predictor calls `self.model(mel)`: route that call through a graph.
+        self.graphed = Graphed(self.predictor.model, "f0")
+        self.predictor.model = self.graphed
 
     def __call__(self, audio: np.ndarray, threshold: float = 0.03) -> np.ndarray:
         return self.predictor.infer_from_audio(audio.astype(np.float32), thred=threshold)

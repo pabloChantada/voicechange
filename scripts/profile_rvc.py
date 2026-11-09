@@ -168,6 +168,9 @@ def variants(sc: StreamingConverter) -> None:
     print(f"  + cudnn.benchmark        {chunk_time(sc)}")
     print(f"  + fp16 autocast          {chunk_time(sc, fp16=True)}")
     torch.backends.cudnn.benchmark = False
+    sc.warmup(graphs=True)  # what the app does (rvc/cudagraph.py)
+    print(f"  {sc.graph_status()}")
+    print(f"  CUDA graphs              {chunk_time(sc)}")
 
 
 def slowest_ops(sc: StreamingConverter) -> None:
@@ -201,7 +204,7 @@ def main() -> None:
     with torch.inference_mode():
         print("== Environment ==")
         environment(vc.device)
-        sc.warmup()
+        sc.warmup(graphs=False)
         sc.window[:] = synthetic_voice(len(sc.window) / SAMPLERATE + 0.1)[: len(sc.window), 0]
         print("\n== Cost of launching one small operation ==")
         op_overhead(vc.device)

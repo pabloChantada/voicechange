@@ -21,6 +21,7 @@ import torch.nn.functional as F
 from scipy import signal
 
 from voicechange.effects.base import SAMPLERATE
+from voicechange.rvc.cudagraph import Graphed
 from voicechange.rvc.features import FEATURE_RATE, HOP, ContentVec, Rmvpe
 from voicechange.rvc.model import RVCModel, load_model, pick_device
 from voicechange.rvc.weights import MODELS_DIR
@@ -104,6 +105,8 @@ class VoiceConverter:
         self.pitch_estimator = pitch_estimator
         self.index = index
         self.device = model.device
+        self._sid = torch.zeros(1, dtype=torch.long, device=self.device)
+        self._generator = Graphed(self._generate, "synthesis")
 
     @classmethod
     def from_files(
@@ -179,10 +182,25 @@ class VoiceConverter:
         skip_head: int | None = None,
     ) -> np.ndarray:
         """Run the generator. `skip_head` frames give context but are not synthesized."""
-        sid = torch.zeros(1, dtype=torch.long, device=self.device)
-        lengths = torch.tensor([feats.shape[1]], device=self.device)
-        out = self.model.net_g.infer(feats, lengths, pitch, pitchf, sid, skip_head=skip_head)
-        return out[0][0, 0].float().cpu().numpy()
+        out = self._generator(feats, pitch, pitchf, skip_head=skip_head)
+        return out[0, 0].float().cpu().numpy()
+
+    def _generate(
+        self,
+        feats: torch.Tensor,
+        pitch: torch.Tensor,
+        pitchf: torch.Tensor,
+        skip_head: int | None = None,
+    ) -> torch.Tensor:
+        lengths = torch.full((1,), feats.shape[1], dtype=torch.long, device=feats.device)
+        net_g = self.model.net_g
+        return net_g.infer(feats, lengths, pitch, pitchf, self._sid, skip_head=skip_head)[0]
+
+    @property
+    def graphed(self) -> list[Graphed]:
+        """The networks that can run as CUDA graphs: f0, features, synthesis."""
+        parts = [getattr(x, "graphed", None) for x in (self.pitch_estimator, self.embedder)]
+        return [g for g in (*parts, self._generator) if g is not None]
 
     def _convert_segment(
         self,

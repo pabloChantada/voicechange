@@ -336,9 +336,9 @@ def test_run_with_model_starts_and_stops_the_worker(tmp_path, monkeypatch):
     assert rvc.voice_name == "rvc voice"
     assert engine.switches == [None, "rvc voice"]
     assert rvc._thread is None  # closed on exit
-    # 60 block + 50 margin + 20 crossfade + 10 search + 20 lookahead
-    assert "RVC adds 160 ms" in result.output
-    assert "m rvc voice, +160 ms" in result.output
+    # 60 block + 60 margin + 20 crossfade + 10 search + 20 lookahead
+    assert "RVC adds 170 ms" in result.output
+    assert "m rvc voice, +170 ms" in result.output
     assert "RVC: 0 chunks" in result.output
 
 

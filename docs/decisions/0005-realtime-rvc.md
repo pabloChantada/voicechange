@@ -48,18 +48,35 @@ The output ring starts with `block + margin` samples of silence. Output sample *
 
 | Part | Default | How it is known |
 |---|---|---|
-| Device round trip | ~55 ms (block 512, WASAPI, ADR 0001) | `voicechange latency` (measured with a loopback) |
+| Device round trip | 124 ms measured through VB-Cable (the stream reports 55) | `voicechange latency` (measured with a loopback) |
 | Block (wait for a full chunk) | 100 ms | `--block-ms` |
-| Margin (processing must finish within it) | 50 ms | `--margin-ms`; `bench --model` checks p99 + callback ≤ margin |
+| Margin (processing must finish within it) | 60 ms | `--margin-ms`; `bench --model` checks p99 + callback ≤ margin |
 | Crossfade + SOLA search | 40 ms | `--crossfade-ms`, fixed 10 ms search |
 | Lookahead | 50 ms | `--lookahead-ms` |
-| **Total** | **~295 ms** | `run --model` prints the RVC part; the device part comes from `latency` |
+| **Total** | **~374 ms** | `run --model` prints the RVC part; the device part comes from `latency` |
 
-This leaves only ~5 ms under the 300 ms target, and the device part is an estimate until it is measured on Chantada's PC. A test checks that the default RVC part stays ≤ 240 ms.
+This is over the 300 ms target of `SPEC.md`. The RVC part is 250 ms; the device part measured on Chantada's PC (2026-11-09, mic → VB-Cable loopback, block 512) is 124 ms, far more than the 55 ms the stream reports. With Bluetooth headphones as the output the round trip is 347 ms, but that only affects what Chantada hears, not what goes to Discord. How to get under 300 ms (VB-Cable buffer size, smaller block or lookahead) is still open.
 
 The total is computed from these parts rather than measured end to end. RVC transforms the probe, so cross-correlation does not work through the model. A real end-to-end measurement would need a second virtual cable. Chantada agreed to this on 2026-11-08.
 
-### 6. Synchronous mode for files and tests
+### 6. The networks run as CUDA graphs
+
+First measurement on the RTX 3060 (Windows, 2026-11-09): **122 ms per 100 ms chunk**, so it could not keep up (438 underruns in a short `run`). The time barely changed with the context length (114 ms with 500 ms). `scripts/profile_rvc.py` showed why: the GPU itself only works ~29 ms per chunk. The rest is the CPU launching ~2 700 small GPU operations per chunk at ~22 µs each (`cudaLaunchKernel`). `cudnn.benchmark`, fp16 and removing weight norm did not help (124–144 ms): they cut computation, not launches.
+
+A CUDA graph (`torch.cuda.graph`) records the operations of a network once and replays them with a single launch. It needs the same input shapes on every call, which real time has. `rvc/cudagraph.py` wraps the three networks (RMVPE, ContentVec, generator). `StreamingConverter.warmup()` records them for the current window size. Calls with other shapes (offline conversion) and CPU runs take the normal path. If recording fails, the network stays on the normal path and `run`/`bench` print the reason. `--no-cuda-graphs` turns it off.
+
+Measured on the same RTX 3060 from WSL (CUDA build of torch in a separate environment):
+
+| | Mean per chunk | p99 |
+|---|---|---|
+| Normal path | 109.5 ms | 201 ms |
+| CUDA graphs | 36.2 ms (f0 12.3, features 13.2, synthesis 10.2) | 42.4 ms |
+
+The output is bit-identical to the normal path with the same seed, and the model's noise still changes on every replay. fp16 inside the graphs only gains 3 ms more, so it is not used. Of the 36 ms, ~27 are GPU computation and ~4 the FAISS search on the CPU. The default margin went from 50 to 60 ms so that p99 + one callback block fits.
+
+No changes to `vendor/`: `Rmvpe` swaps the predictor's `model` attribute for the wrapper.
+
+### 7. Synchronous mode for files and tests
 
 `RVCEffect(threaded=False)` converts inside `process` with a head start of exactly one block. Its output then does not depend on the callback block size (tested with 256 vs 1024). `voicechange process --model X --stream` uses it to listen to the joins without devices.
 
@@ -93,5 +110,6 @@ Chantada also tried Applio's own real-time mode with the same model: it deforms 
 
 - `voicechange run --model X` works with the same keys as before (`m` = model, `0` = passthrough, `1-9` = presets). The worker starts before the stream and stops after it.
 - The quality/latency trade-off is in five flags (`--block-ms`, `--margin-ms`, `--crossfade-ms`, `--extra-ms`, `--lookahead-ms`), so it can be tuned per GPU without code changes.
-- 1.5 s of context means ContentVec and RMVPE run on ~1.7 s of audio for every 100 ms chunk. Whether the RTX 3060 does that within the 50 ms margin is to be checked with `bench --model`. If not, lower `--extra-ms` first; incremental f0 is the next optimization.
+- 1.5 s of context means ContentVec and RMVPE run on ~1.7 s of audio for every 100 ms chunk. With CUDA graphs the RTX 3060 does it in ~36 ms; 1.0 s of context takes ~32 ms. Incremental f0 is not worth it: f0 is 12 ms and mostly fixed cost.
+- Testing on the GPU from WSL needs a CUDA build of torch outside the project environment (the project installs the CPU build on Linux, ADR 0004).
 - `RVCEffect` is not registered as a YAML effect: it needs a model and a GPU. Picking models from the UI comes in M4/M5.

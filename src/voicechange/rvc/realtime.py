@@ -46,7 +46,7 @@ class StreamParams:
     crossfade_s: float = 0.03  # overlap blended between chunks
     extra_s: float = 1.5  # past audio given as context (costs GPU, not latency)
     lookahead_s: float = 0.05  # future audio given as context (costs latency)
-    margin_s: float = 0.05  # output head start that absorbs processing time
+    margin_s: float = 0.06  # output head start that absorbs processing time
     gate_db: float = -55.0  # chunks quieter than this (RMS, dBFS) are not converted
 
     def __post_init__(self) -> None:
@@ -179,10 +179,28 @@ class StreamingConverter:
         np.clip(out, -1.0, 1.0, out=out)
         return out
 
-    def warmup(self) -> None:
-        """Run the models once (CUDA kernels, cuDNN autotune) before the stream starts."""
+    def warmup(self, graphs: bool = True) -> None:
+        """Run the models before the stream starts, so the first chunk is not slow.
+
+        On CUDA, with `graphs`, also record each network as a CUDA graph for this
+        window size (`rvc/cudagraph.py`): several times faster per chunk on Windows.
+        """
         self._synthesize()
+        if graphs and self.vc.device.type == "cuda":
+            self._synthesize()
+            for graphed in self.vc.graphed:
+                graphed.arm()
+            self._synthesize()  # records
+            self._synthesize()  # first replay
         self.reset()
+
+    def graph_status(self) -> str:
+        """Which networks run as CUDA graphs, for the CLI."""
+        parts = []
+        for g in self.vc.graphed:
+            state = "on" if g.active else f"off ({g.error})" if g.error else "off"
+            parts.append(f"{g.name} {state}")
+        return "CUDA graphs: " + ", ".join(parts) + "."
 
 
 class RVCEffect(Effect):

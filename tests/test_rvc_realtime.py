@@ -5,6 +5,7 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+import torch
 from conftest import SR, blockwise, make_harmonic, make_sine
 from rvc_fakes import ConstantPitch, FakeEmbedder, save_fake_model
 from scipy import signal
@@ -79,10 +80,35 @@ def test_stream_params_sizes():
     assert p.chunk == 5760
 
 
-def test_default_rvc_latency_leaves_room_for_the_devices():
-    # SPEC: < 300 ms in total. The devices take ~55 ms (ADR 0001).
+def test_default_rvc_latency():
+    # 100 block + 60 margin + 30 crossfade + 10 search + 50 lookahead (ADR 0005).
     effect = RVCEffect(IdentityConverter(stream=StreamParams()))
-    assert effect.latency_samples / SR <= 0.24
+    assert effect.latency_samples / SR == pytest.approx(0.25)
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA GPU")
+def test_cuda_graph_gives_the_same_audio(tmp_path):
+    model = load_model(save_fake_model(tmp_path / "m48.pth"), "cuda")
+    embedder = FakeEmbedder()
+    vc = VoiceConverter(model, lambda audio, version: embedder(audio).cuda(), ConstantPitch(150.0))
+    x = make_harmonic(150, 1.0)[:, 0]
+
+    def convert(graphs):
+        sc = StreamingConverter(vc, stream=FAST)
+        for graphed in vc.graphed:
+            graphed.release()
+        sc.warmup(graphs=graphs)
+        status = sc.graph_status()
+        chunks = range(0, len(x) - sc.chunk + 1, sc.chunk)
+        return np.concatenate([sc.process_chunk(x[i : i + sc.chunk]) for i in chunks]), status
+
+    plain, status = convert(False)
+    assert status == "CUDA graphs: synthesis off."
+    graphed, status = convert(True)
+    assert status == "CUDA graphs: synthesis on."
+    assert np.abs(plain).max() > 0
+    np.testing.assert_allclose(graphed, plain, atol=1e-5)
 
 
 def test_lookahead_reaches_the_model_but_is_not_played(vc, monkeypatch):

@@ -166,8 +166,9 @@ def run(
     crossfade_ms: CrossfadeMsOpt = 30,
     extra_ms: ExtraMsOpt = 1500,
     lookahead_ms: LookaheadMsOpt = 50,
-    margin_ms: MarginMsOpt = 50,
+    margin_ms: MarginMsOpt = 60,
     gate_db: GateOpt = -55.0,
+    cuda_graphs: GraphsOpt = True,
 ) -> None:
     """Real-time voice changer. Keys 1-9 switch preset, m = RVC model, 0 = passthrough, q quits."""
     from voicechange.presets import PresetError
@@ -195,7 +196,9 @@ def run(
         converter = _load_converter(model, index, device)
         rvc = _rvc_effect(converter, params, stream, threaded=True, name=f"rvc {model.stem}")
         typer.echo("Warming up the model...")
-        rvc.converter.warmup()
+        rvc.converter.warmup(graphs=cuda_graphs)
+        if converter.device.type == "cuda":
+            typer.echo(rvc.converter.graph_status())
         keymap["m"] = voice = rvc
 
     engine_cls = _load_engine()
@@ -312,7 +315,8 @@ def bench(
     crossfade_ms: CrossfadeMsOpt = 30,
     extra_ms: ExtraMsOpt = 1500,
     lookahead_ms: LookaheadMsOpt = 50,
-    margin_ms: MarginMsOpt = 50,
+    margin_ms: MarginMsOpt = 60,
+    cuda_graphs: GraphsOpt = True,
 ) -> None:
     """Time per block and real-time factor of each preset, or of an RVC model (no devices)."""
     from voicechange.bench import bench_effect, format_results, synthetic_voice
@@ -327,7 +331,9 @@ def bench(
         stream = _stream_params(block_ms, crossfade_ms, extra_ms, lookahead_ms, margin_ms, -200.0)
         sc = StreamingConverter(_load_converter(model, index, device), stream=stream)
         typer.echo(_torch_device_info(sc.vc.device))
-        sc.warmup()
+        sc.warmup(graphs=cuda_graphs)
+        if sc.vc.device.type == "cuda":
+            typer.echo(sc.graph_status())
         result = bench_rvc(sc, audio)
         callback_ms = 1000 * blocksize / SAMPLERATE
         typer.echo(result.format(callback_ms))
@@ -443,6 +449,10 @@ LookaheadMsOpt = Annotated[
 ]
 MarginMsOpt = Annotated[
     int, typer.Option(help="RVC real time: head start for processing time (ms).")
+]
+GraphsOpt = Annotated[
+    bool,
+    typer.Option(help="RVC real time: run the networks as CUDA graphs (much faster on Windows)."),
 ]
 GateOpt = Annotated[
     float, typer.Option(help="RVC real time: chunks quieter than this (dBFS) are muted.")
