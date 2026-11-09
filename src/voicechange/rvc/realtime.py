@@ -1,0 +1,295 @@
+"""Real-time RVC: convert the microphone in fixed chunks without blocking the audio callback.
+
+Two pieces (design in docs/decisions/0005-realtime-rvc.md):
+
+- `StreamingConverter`: pure, no threads. Takes one chunk of 48 kHz audio and
+  returns the converted chunk. It keeps a window of past audio as context, only
+  synthesizes the new part (`skip_head`) and stitches chunks with SOLA + crossfade.
+- `RVCEffect`: the `Effect` the audio callback sees. The callback only copies
+  into and out of two lock-free ring buffers; a worker thread runs the converter.
+
+Timeline of one chunk (16 kHz frames of 10 ms, oldest on the left):
+
+    | extra (context only) | crossfade | search | block | lookahead |
+                           └────── synthesized ──────┘
+
+The crossfade tail of each chunk is held back and blended with the start of the
+next one, at the offset (within `search`) where both match best. The lookahead
+is the newest audio: the models see it, but it is only played in the next chunk,
+so every played frame was converted with some audio after it.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from dataclasses import dataclass
+
+import numpy as np
+import torch
+from scipy import signal
+
+from voicechange.audio.ringbuffer import RingBuffer
+from voicechange.effects.base import SAMPLERATE, Effect
+from voicechange.rvc.converter import ConversionParams, VoiceConverter, resample
+from voicechange.rvc.features import FEATURE_RATE, HOP
+
+FRAME_S = HOP / FEATURE_RATE  # 10 ms: every length is a whole number of frames
+FRAME_48K = int(SAMPLERATE * FRAME_S)  # 480 samples
+SEARCH_FRAMES = 1  # SOLA search window: 10 ms, as Applio and RVC WebUI
+
+
+@dataclass(frozen=True)
+class StreamParams:
+    block_s: float = 0.1  # new audio per chunk; the main latency/robustness knob
+    crossfade_s: float = 0.03  # overlap blended between chunks
+    extra_s: float = 1.5  # past audio given as context (costs GPU, not latency)
+    lookahead_s: float = 0.05  # future audio given as context (costs latency)
+    margin_s: float = 0.05  # output head start that absorbs processing time
+    gate_db: float = -55.0  # chunks quieter than this (RMS, dBFS) are not converted
+
+    def __post_init__(self) -> None:
+        for name in ("block_s", "crossfade_s", "extra_s", "lookahead_s"):
+            value = getattr(self, name)
+            if value < 0 or abs(value / FRAME_S - round(value / FRAME_S)) > 1e-6:
+                raise ValueError(f"{name} must be a multiple of 10 ms, got {value}")
+        if self.block_s <= 0:
+            raise ValueError("block_s must be > 0")
+        if not 0 < self.crossfade_s <= self.block_s:
+            raise ValueError("crossfade_s must be > 0 and <= block_s")
+        if self.margin_s < 0:
+            raise ValueError("margin_s must be >= 0")
+
+    @property
+    def block_frames(self) -> int:
+        return round(self.block_s / FRAME_S)
+
+    @property
+    def crossfade_frames(self) -> int:
+        return round(self.crossfade_s / FRAME_S)
+
+    @property
+    def extra_frames(self) -> int:
+        return round(self.extra_s / FRAME_S)
+
+    @property
+    def lookahead_frames(self) -> int:
+        return round(self.lookahead_s / FRAME_S)
+
+    @property
+    def chunk(self) -> int:
+        """New samples (48 kHz) per chunk."""
+        return self.block_frames * FRAME_48K
+
+
+class StreamingConverter:
+    """Chunk-by-chunk conversion with context, SOLA and crossfade. Not thread-safe."""
+
+    def __init__(
+        self,
+        converter: VoiceConverter,
+        conversion: ConversionParams | None = None,
+        stream: StreamParams | None = None,
+    ) -> None:
+        self.vc = converter
+        self.conversion = conversion or ConversionParams()
+        self.stream = stream or StreamParams()
+        s = self.stream
+        self.chunk = s.chunk
+        self.cf = s.crossfade_frames * FRAME_48K
+        self.search = SEARCH_FRAMES * FRAME_48K
+        self.look = s.lookahead_frames * FRAME_48K
+        self.frames = (
+            s.extra_frames
+            + s.crossfade_frames
+            + SEARCH_FRAMES
+            + s.block_frames
+            + s.lookahead_frames
+        )
+        self.gate = 10 ** (s.gate_db / 20)
+        t = np.linspace(0, 1, self.cf, dtype=np.float32)
+        self.fade_in = np.sin(0.5 * np.pi * t) ** 2  # fade_in + fade_out = 1
+        self.fade_out = 1 - self.fade_in
+        self._highpass = signal.butter(5, 48, btype="high", fs=SAMPLERATE, output="sos")
+        self.reset()
+
+    @property
+    def delay_samples(self) -> int:
+        """Delay added here: the held-back crossfade, the search window and the lookahead."""
+        return self.cf + self.search + self.look
+
+    def reset(self) -> None:
+        self.window = np.zeros(self.frames * FRAME_48K, dtype=np.float32)
+        self.tail = np.zeros(self.cf, dtype=np.float32)  # held back for the next crossfade
+        self._hp_state = np.zeros((len(self._highpass), 2))
+        self.gated = False  # whether the last chunk was skipped as silence
+        if self.conversion.seed is not None:
+            torch.manual_seed(self.conversion.seed)
+
+    def _synthesize(self) -> np.ndarray:
+        """Convert the window; returns 48 kHz audio for crossfade + search + block.
+
+        The lookahead at the end of the window is synthesized too and thrown away.
+        """
+        s = self.stream
+        x = resample(self.window.astype(np.float64), SAMPLERATE, FEATURE_RATE)
+        pitch, pitchf = self.vc._f0(x, self.conversion.pitch)
+        feats, pitch, pitchf = self.vc._prepare(x, pitch, pitchf, self.conversion, self.frames)
+        y = self.vc._synthesize(feats, pitch, pitchf, skip_head=s.extra_frames)
+        y = resample(y, self.vc.model.sample_rate, SAMPLERATE)
+        n = self.cf + self.search + self.chunk
+        return np.pad(y, (0, max(0, n - len(y))))[:n].astype(np.float32)
+
+    def process_chunk(self, chunk: np.ndarray) -> np.ndarray:
+        """Convert exactly `self.chunk` new samples (1-D float32). Returns as many."""
+        if len(chunk) != self.chunk:
+            raise ValueError(f"expected {self.chunk} samples, got {len(chunk)}")
+        x, self._hp_state = signal.sosfilt(self._highpass, chunk, zi=self._hp_state)
+        self.window[: -self.chunk] = self.window[self.chunk :]
+        self.window[-self.chunk :] = x
+
+        if np.sqrt(np.mean(x**2)) < self.gate:
+            # Silence: skip the GPU, let the held-back tail fade out.
+            out = np.zeros(self.chunk, dtype=np.float32)
+            out[: self.cf] = self.tail * self.fade_out
+            self.tail[:] = 0
+            self.gated = True
+            return out
+
+        self.gated = False
+
+        y = self._synthesize()
+        # SOLA: shift the new audio (up to `search` samples) to where it best matches the tail.
+        head = y[: self.cf + self.search].astype(np.float64)
+        corr = np.correlate(head, self.tail.astype(np.float64), mode="valid")
+        energy = np.convolve(head**2, np.ones(self.cf), mode="valid")
+        offset = int(np.argmax(corr / np.sqrt(energy + 1e-8)))
+        out = y[offset : offset + self.chunk].copy()
+        out[: self.cf] = out[: self.cf] * self.fade_in + self.tail * self.fade_out
+        self.tail = y[offset + self.chunk : offset + self.chunk + self.cf].copy()
+        np.clip(out, -1.0, 1.0, out=out)
+        return out
+
+    def warmup(self) -> None:
+        """Run the models once (CUDA kernels, cuDNN autotune) before the stream starts."""
+        self._synthesize()
+        self.reset()
+
+
+class RVCEffect(Effect):
+    """RVC voice for the audio callback.
+
+    `threaded=True` (real time): a worker thread converts chunks; `process` never
+    waits and outputs silence if the worker is late (counted in `underruns`).
+    `threaded=False` (files, tests): chunks are converted inside `process`, so the
+    result does not depend on the block size.
+
+    Call `start()` before the stream and `close()` after (or use `with`).
+    """
+
+    name = "rvc"
+
+    def __init__(
+        self,
+        converter: StreamingConverter,
+        threaded: bool = True,
+        max_block: int = 8192,
+        voice_name: str = "rvc",
+    ) -> None:
+        self.converter = converter
+        self.voice_name = voice_name
+        self.threaded = threaded
+        chunk = converter.chunk
+        margin = round(converter.stream.margin_s * SAMPLERATE) if threaded else 0
+        # Output head start: one chunk (its input must arrive before it can be
+        # converted) plus, in real time, the margin for the processing time.
+        self.head_start = chunk + margin
+        self.latency_samples = self.head_start + converter.delay_samples
+        self._in = RingBuffer(4 * chunk + max_block)
+        self._out = RingBuffer(self.head_start + 4 * chunk + max_block)
+        self._chunk_in = np.zeros(chunk, dtype=np.float32)
+        self._times = np.zeros(4096)  # processing seconds per chunk (worker side)
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+        self.reset()
+
+    # -- control thread -------------------------------------------------------------
+
+    def reset(self) -> None:
+        """Clear all state. Stops and restarts the worker if it was running."""
+        running = self._thread is not None
+        self.close()
+        self.converter.reset()
+        self._in.clear()
+        self._out.clear()
+        self._out.write(np.zeros(self.head_start, dtype=np.float32))
+        self._deficit = 0
+        self.chunks = self.gated = self.underruns = self.overflows = 0
+        if running:
+            self.start()
+
+    def start(self) -> None:
+        if self.threaded and self._thread is None:
+            self._stop.clear()
+            self._thread = threading.Thread(target=self._worker, name="rvc-worker", daemon=True)
+            self._thread.start()
+
+    def close(self) -> None:
+        if self._thread is not None:
+            self._stop.set()
+            self._thread.join()
+            self._thread = None
+
+    def __enter__(self) -> RVCEffect:
+        self.start()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    def processing_ms(self) -> tuple[float, float]:
+        """(mean, max) milliseconds per chunk so far."""
+        n = min(self.chunks, len(self._times))
+        if n == 0:
+            return 0.0, 0.0
+        t = self._times[:n]
+        return 1000 * float(t.mean()), 1000 * float(t.max())
+
+    # -- worker -----------------------------------------------------------------------
+
+    def _convert_ready_chunks(self) -> None:
+        while self._in.available() >= self.converter.chunk:
+            self._in.read_into(self._chunk_in)
+            start = time.perf_counter()
+            out = self.converter.process_chunk(self._chunk_in)
+            self._times[self.chunks % len(self._times)] = time.perf_counter() - start
+            self.gated += self.converter.gated
+            self.chunks += 1
+            self._out.write(out)
+
+    def _worker(self) -> None:
+        with torch.inference_mode():
+            while not self._stop.is_set():
+                if self._in.available() >= self.converter.chunk:
+                    self._convert_ready_chunks()
+                else:
+                    time.sleep(0.002)
+
+    # -- audio callback -------------------------------------------------------------
+
+    def process(self, block: np.ndarray) -> np.ndarray:
+        n = len(block)
+        if self._in.write(block[:, 0]) < n:
+            self.overflows += 1  # worker far behind: drop input rather than wait
+        if not self.threaded:
+            self._convert_ready_chunks()
+        out = np.empty(n, dtype=np.float32)  # small; a reused buffer would alias between calls
+        got = self._out.read_into(out)
+        if got < n:
+            out[got:] = 0
+            self.underruns += 1
+            self._deficit += n - got
+        if self._deficit:
+            # After an underrun the output is late: drop audio to get the latency back.
+            self._deficit -= self._out.skip(self._deficit)
+        return out.reshape(-1, 1)

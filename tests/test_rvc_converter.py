@@ -81,9 +81,9 @@ def test_pitch_shift_reaches_the_model(model_48k, monkeypatch, semitones):
     seen = {}
     original = model_48k.net_g.infer
 
-    def spy(feats, lengths, pitch, pitchf, sid):
+    def spy(feats, lengths, pitch, pitchf, sid, **kwargs):
         seen["pitchf"] = pitchf
-        return original(feats, lengths, pitch, pitchf, sid)
+        return original(feats, lengths, pitch, pitchf, sid, **kwargs)
 
     monkeypatch.setattr(model_48k.net_g, "infer", spy)
     make_converter(model_48k).convert(make_harmonic(150, 0.5), ConversionParams(pitch=semitones))

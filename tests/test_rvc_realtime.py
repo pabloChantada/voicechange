@@ -1,0 +1,246 @@
+"""Real-time RVC: chunking, SOLA/crossfade, latency and the threaded effect (CPU, fake models)."""
+
+import time
+from dataclasses import replace
+
+import numpy as np
+import pytest
+from conftest import SR, blockwise, make_harmonic, make_sine
+from rvc_fakes import ConstantPitch, FakeEmbedder, save_fake_model
+from scipy import signal
+
+from voicechange.audio.io import process_audio
+from voicechange.rvc.converter import ConversionParams, VoiceConverter
+from voicechange.rvc.model import load_model
+from voicechange.rvc.realtime import RVCEffect, StreamingConverter, StreamParams
+
+FAST = StreamParams(
+    block_s=0.06, crossfade_s=0.02, extra_s=0.1, lookahead_s=0.02, margin_s=0.03, gate_db=-60
+)
+
+
+@pytest.fixture(scope="module")
+def vc(tmp_path_factory):
+    model = load_model(save_fake_model(tmp_path_factory.mktemp("rvc") / "m48.pth"), "cpu")
+    return VoiceConverter(model, FakeEmbedder(), ConstantPitch(150.0))
+
+
+class IdentityConverter(StreamingConverter):
+    """'Converts' by returning the input itself: shows what chunking and stitching do.
+
+    `jitter` delays each chunk's output by a random amount, like a model whose
+    output is not perfectly aligned from one chunk to the next.
+    """
+
+    def __init__(self, stream=FAST, jitter=0, delay_s=0.0):
+        self.jitter = jitter
+        self.delay_s = delay_s
+        self.rng = np.random.default_rng(0)
+        super().__init__(None, ConversionParams(seed=None), stream)  # type: ignore[arg-type]
+
+    def _synthesize(self):
+        if self.delay_s:
+            time.sleep(self.delay_s)
+        n = self.cf + self.search + self.chunk
+        d = self.look + int(self.rng.integers(0, self.jitter + 1))  # the lookahead is not played
+        return self.window[len(self.window) - n - d : len(self.window) - d].copy()
+
+
+def highpassed(x):
+    sos = signal.butter(5, 48, btype="high", fs=SR, output="sos")
+    return signal.sosfilt(sos, x[:, 0]).astype(np.float32)
+
+
+# -- params ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"block_s": 0.125},  # not a multiple of 10 ms
+        {"block_s": 0.0},
+        {"crossfade_s": 0.0},
+        {"crossfade_s": 0.2, "block_s": 0.1},
+        {"extra_s": -0.1},
+        {"lookahead_s": 0.025},
+        {"lookahead_s": -0.01},
+        {"margin_s": -1},
+    ],
+)
+def test_invalid_stream_params(kwargs):
+    with pytest.raises(ValueError):
+        StreamParams(**kwargs)
+
+
+def test_stream_params_sizes():
+    p = StreamParams(block_s=0.12, crossfade_s=0.04, extra_s=0.5, lookahead_s=0.05)
+    assert (p.block_frames, p.crossfade_frames, p.extra_frames) == (12, 4, 50)
+    assert p.lookahead_frames == 5
+    assert p.chunk == 5760
+
+
+def test_default_rvc_latency_leaves_room_for_the_devices():
+    # SPEC: < 300 ms in total. The devices take ~55 ms (ADR 0001).
+    effect = RVCEffect(IdentityConverter(stream=StreamParams()))
+    assert effect.latency_samples / SR <= 0.24
+
+
+def test_lookahead_reaches_the_model_but_is_not_played(vc, monkeypatch):
+    sc = StreamingConverter(vc, stream=FAST)
+    seen = {}
+
+    def spy(feats, pitch, pitchf, skip_head=None):
+        seen["frames"], seen["skip"] = feats.shape[1], skip_head
+        return np.zeros((feats.shape[1] - skip_head) * 480, dtype=np.float32)
+
+    monkeypatch.setattr(vc, "_synthesize", spy)
+    out = sc.process_chunk(make_harmonic(150, 0.06)[:, 0])
+    # 10 extra + 2 crossfade + 1 search + 6 block + 2 lookahead frames of 10 ms.
+    assert seen == {"frames": 21, "skip": 10}
+    assert out.shape == (sc.chunk,)
+
+
+# -- StreamingConverter with the fake model ------------------------------------------
+
+
+def test_chunk_format(vc):
+    sc = StreamingConverter(vc, stream=FAST)
+    x = make_harmonic(150, 1.0)[:, 0]
+    for i in range(0, len(x) - sc.chunk + 1, sc.chunk):
+        y = sc.process_chunk(x[i : i + sc.chunk])
+        assert y.dtype == np.float32 and y.shape == (sc.chunk,)
+        assert np.isfinite(y).all() and np.abs(y).max() <= 1.0
+
+
+def test_wrong_chunk_size(vc):
+    sc = StreamingConverter(vc, stream=FAST)
+    with pytest.raises(ValueError, match="expected"):
+        sc.process_chunk(np.zeros(sc.chunk + 1, dtype=np.float32))
+
+
+def test_silence_skips_the_model(vc, monkeypatch):
+    sc = StreamingConverter(vc, stream=FAST)
+    calls = []
+    monkeypatch.setattr(sc, "_synthesize", lambda: calls.append(1))
+    out = sc.process_chunk(np.zeros(sc.chunk, dtype=np.float32))
+    assert calls == [] and sc.gated
+    assert not out.any()
+
+
+def test_gate_fades_out_the_held_back_tail():
+    # -30 dB: the highpass rings a little after the sine stops, still well below that.
+    sc = IdentityConverter(stream=replace(FAST, gate_db=-30))
+    x = make_sine(220, 0.5)[:, 0]
+    for i in range(0, 4 * sc.chunk, sc.chunk):
+        sc.process_chunk(x[i : i + sc.chunk])
+    tail = sc.tail.copy()
+    out = sc.process_chunk(np.zeros(sc.chunk, dtype=np.float32))
+    assert sc.gated
+    np.testing.assert_allclose(out[: sc.cf], tail * sc.fade_out)
+    assert not out[sc.cf :].any()
+
+
+def test_warmup_leaves_a_clean_state(vc):
+    sc = StreamingConverter(vc, stream=FAST)
+    sc.warmup()
+    assert not sc.window.any() and not sc.tail.any()
+
+
+def test_crossfade_weights_sum_to_one():
+    sc = IdentityConverter()
+    np.testing.assert_allclose(sc.fade_in + sc.fade_out, 1.0, atol=1e-6)
+
+
+# -- chunking + stitching: an identity "model" must come out unchanged ----------------
+
+
+def test_identity_comes_out_delayed_by_the_declared_latency():
+    effect = RVCEffect(IdentityConverter(), threaded=False)
+    x = make_sine(220, 1.0)
+    y = process_audio(effect, x, blocksize=512)  # aligned using latency_samples
+    expected = highpassed(x)
+    settled = 2 * effect.converter.chunk
+    np.testing.assert_allclose(y[settled:, 0], expected[settled:], atol=1e-4)
+
+
+def test_sola_hides_misaligned_chunks():
+    # Each chunk arrives up to 5 ms late: without SOLA the joins would jump.
+    sc = IdentityConverter(jitter=240)
+    x = highpassed(make_sine(110, 2.0))
+    out = np.concatenate(
+        [sc.process_chunk(x[i : i + sc.chunk]) for i in range(0, len(x) - sc.chunk + 1, sc.chunk)]
+    )
+    steady = out[2 * sc.chunk :]
+    max_step = 2 * np.pi * 110 / SR * 0.5  # largest sample-to-sample change of the sine
+    assert np.abs(np.diff(steady)).max() < 1.5 * max_step
+
+
+# -- RVCEffect ------------------------------------------------------------------------
+
+
+def test_effect_same_output_for_any_block_size(vc):
+    effect = RVCEffect(StreamingConverter(vc, stream=FAST), threaded=False)
+    x = make_harmonic(150, 0.8)
+    effect.reset()
+    a = blockwise(effect, x, 256)
+    effect.reset()
+    b = blockwise(effect, x, 1024)
+    assert a.dtype == np.float32 and a.shape == x.shape
+    assert np.abs(a).max() > 0  # something was converted
+    np.testing.assert_allclose(a, b, atol=1e-5)
+    assert effect.underruns == 0
+
+
+def test_effect_declares_latency():
+    sc = IdentityConverter()
+    stitch = sc.cf + sc.search + sc.look
+    assert sc.look == round(FAST.lookahead_s * SR)
+    assert RVCEffect(sc, threaded=False).latency_samples == sc.chunk + stitch
+    margin = round(FAST.margin_s * SR)
+    assert RVCEffect(sc).latency_samples == sc.chunk + margin + stitch
+
+
+def test_threaded_effect_keeps_up_without_underruns():
+    effect = RVCEffect(IdentityConverter())
+    x = make_sine(220, 1.0)
+    out = []
+    with effect:
+        for i in range(0, len(x), 512):
+            out.append(effect.process(x[i : i + 512]).copy())
+            time.sleep(512 / SR)  # the callback's pace
+    y = np.concatenate(out)
+    assert effect.underruns == 0 and effect.overflows == 0
+    assert effect.chunks >= len(x) // effect.converter.chunk - 2
+    assert np.abs(y[effect.latency_samples :]).max() > 0.4
+
+
+def test_callback_never_waits_for_a_slow_worker():
+    effect = RVCEffect(IdentityConverter(delay_s=0.2))  # far slower than real time
+    x = make_sine(220, 1.0)
+    worst = 0.0
+    with effect:
+        for i in range(0, len(x), 512):
+            start = time.perf_counter()
+            effect.process(x[i : i + 512])
+            worst = max(worst, time.perf_counter() - start)
+            time.sleep(512 / SR)
+    assert worst < 0.005
+    assert effect.underruns > 0
+
+
+def test_reset_restarts_the_worker():
+    effect = RVCEffect(IdentityConverter())
+    with effect:
+        effect.process(make_sine(220, 0.2))
+        effect.reset()
+        assert effect._thread is not None and effect._thread.is_alive()
+        assert effect.chunks == 0
+    assert effect._thread is None
+
+
+def test_processing_stats():
+    effect = RVCEffect(IdentityConverter(), threaded=False)
+    assert effect.processing_ms() == (0.0, 0.0)
+    effect.process(make_sine(220, 0.3))
+    mean, worst = effect.processing_ms()
+    assert effect.chunks == 5 and 0 <= mean <= worst

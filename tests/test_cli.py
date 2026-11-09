@@ -315,3 +315,71 @@ def test_process_model_errors(tmp_path):
     assert result.exit_code == 1 and "index file not found" in result.output
     result = runner.invoke(cli.app, [*args, "-m", "x.pth", "--pitch", "30"])
     assert result.exit_code != 0
+
+
+FAST_RVC = [
+    *("--block-ms", "60", "--crossfade-ms", "20", "--extra-ms", "100"),
+    *("--lookahead-ms", "20", "--device", "cpu"),
+]
+
+
+def test_run_with_model_starts_and_stops_the_worker(tmp_path, monkeypatch):
+    from rvc_fakes import save_fake_model
+
+    _fake_rvc(monkeypatch)
+    model = save_fake_model(tmp_path / "voice.pth")
+    FakeKeys.script = ["0", "m"]
+    result = runner.invoke(cli.app, ["run", "-i", "1", "-o", "2", "-m", str(model), *FAST_RVC])
+    assert result.exit_code == 0, result.output
+    (engine,) = FakeEngine.instances
+    rvc = engine.effect
+    assert rvc.voice_name == "rvc voice"
+    assert engine.switches == [None, "rvc voice"]
+    assert rvc._thread is None  # closed on exit
+    # 60 block + 50 margin + 20 crossfade + 10 search + 20 lookahead
+    assert "RVC adds 160 ms" in result.output
+    assert "m rvc voice, +160 ms" in result.output
+    assert "RVC: 0 chunks" in result.output
+
+
+def test_run_model_option_errors(tmp_path):
+    result = runner.invoke(cli.app, ["run", "-i", "1", "-o", "2", "-p", "robot", "-m", "x.pth"])
+    assert result.exit_code == 1 and "at most one" in result.output
+    result = runner.invoke(
+        cli.app, ["run", "-i", "1", "-o", "2", "-m", "x.pth", "--block-ms", "125"]
+    )
+    assert result.exit_code == 1 and "multiple of 10 ms" in result.output
+    assert not FakeEngine.instances
+
+
+def test_process_with_model_in_stream_mode(tmp_path, monkeypatch):
+    from conftest import make_harmonic
+    from rvc_fakes import save_fake_model
+
+    from voicechange.audio.io import read_wav, write_wav
+
+    _fake_rvc(monkeypatch)
+    model = save_fake_model(tmp_path / "voice.pth")
+    write_wav(tmp_path / "in.wav", make_harmonic(150, 0.5))
+    result = runner.invoke(
+        cli.app,
+        ["process", str(tmp_path / "in.wav"), str(tmp_path / "out.wav"), "-m", str(model),
+         "--stream", *FAST_RVC],
+    )  # fmt: skip
+    assert result.exit_code == 0, result.output
+    assert "chunks of 60 ms" in result.output
+    out = read_wav(tmp_path / "out.wav")
+    assert out.shape == (24_000, 1) and abs(out).max() > 0
+
+
+def test_bench_with_model(tmp_path, monkeypatch):
+    from rvc_fakes import save_fake_model
+
+    _fake_rvc(monkeypatch)
+    model = save_fake_model(tmp_path / "voice.pth")
+    args = ["bench", "-m", str(model), "--seconds", "1", *FAST_RVC]
+    result = runner.invoke(cli.app, [*args, "--margin-ms", "5000"])
+    assert result.exit_code == 0, result.output
+    assert "Chunk 60 ms" in result.output and "OK" in result.output
+    result = runner.invoke(cli.app, [*args, "--margin-ms", "0"])
+    assert result.exit_code == 1 and "SLOW" in result.output

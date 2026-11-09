@@ -132,13 +132,20 @@ class VoiceConverter:
         return coarse, fine
 
     @torch.no_grad()
-    def _convert_segment(
+    def _prepare(
         self,
         audio16k: np.ndarray,
         pitch: torch.Tensor,
         pitchf: torch.Tensor,
         params: ConversionParams,
-    ) -> np.ndarray:
+        frames: int | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Content features aligned with the f0 frames: (feats, pitch, pitchf).
+
+        `frames=None` trims everything to the shortest (offline). With `frames`, the
+        features are padded by repeating the last one, so the newest audio of a
+        real-time window is not dropped (ContentVec returns ~1 frame less).
+        """
         feats = self.embedder(audio16k, self.model.version)
         feats0 = feats.clone()
         if self.index is not None and params.index_rate > 0:
@@ -146,7 +153,14 @@ class VoiceConverter:
         # ContentVec frames are 20 ms, f0 frames 10 ms: upsample features x2.
         feats = F.interpolate(feats.permute(0, 2, 1), scale_factor=2).permute(0, 2, 1)
         feats0 = F.interpolate(feats0.permute(0, 2, 1), scale_factor=2).permute(0, 2, 1)
-        p_len = min(len(audio16k) // HOP, feats.shape[1], pitch.shape[1])
+        if frames is None:
+            p_len = min(len(audio16k) // HOP, feats.shape[1], pitch.shape[1])
+        else:
+            p_len = frames
+            missing = p_len - feats.shape[1]
+            if missing > 0:
+                feats = torch.cat([feats, feats[:, -1:].expand(-1, missing, -1)], dim=1)
+                feats0 = torch.cat([feats0, feats0[:, -1:].expand(-1, missing, -1)], dim=1)
         feats, feats0 = feats[:, :p_len], feats0[:, :p_len]
         pitch, pitchf = pitch[:, :p_len], pitchf[:, :p_len]
         if params.protect < 0.5:
@@ -154,10 +168,30 @@ class VoiceConverter:
             # and breaths are not smeared by the index.
             mask = torch.where(pitchf > 0, 1.0, params.protect).unsqueeze(-1)
             feats = feats * mask + feats0 * (1 - mask)
+        return feats.float(), pitch, pitchf
+
+    @torch.no_grad()
+    def _synthesize(
+        self,
+        feats: torch.Tensor,
+        pitch: torch.Tensor,
+        pitchf: torch.Tensor,
+        skip_head: int | None = None,
+    ) -> np.ndarray:
+        """Run the generator. `skip_head` frames give context but are not synthesized."""
         sid = torch.zeros(1, dtype=torch.long, device=self.device)
-        lengths = torch.tensor([p_len], device=self.device)
-        out = self.model.net_g.infer(feats.float(), lengths, pitch, pitchf, sid)[0][0, 0]
-        return out.float().cpu().numpy()
+        lengths = torch.tensor([feats.shape[1]], device=self.device)
+        out = self.model.net_g.infer(feats, lengths, pitch, pitchf, sid, skip_head=skip_head)
+        return out[0][0, 0].float().cpu().numpy()
+
+    def _convert_segment(
+        self,
+        audio16k: np.ndarray,
+        pitch: torch.Tensor,
+        pitchf: torch.Tensor,
+        params: ConversionParams,
+    ) -> np.ndarray:
+        return self._synthesize(*self._prepare(audio16k, pitch, pitchf, params))
 
     def _split_points(self, audio16k: np.ndarray) -> list[int]:
         """Cut points near every CENTER_S seconds, at the quietest spot within ±QUERY_S."""

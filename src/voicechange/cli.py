@@ -1,11 +1,12 @@
-"""Command-line interface: `voicechange devices | run | process | bench`."""
+"""Command-line interface: `voicechange devices | run | latency | process | bench | rvc`."""
 
 from __future__ import annotations
 
+import contextlib
 import sys
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, NoReturn
 
 import typer
 
@@ -33,7 +34,7 @@ def _main() -> None:
     """Real-time voice changer (DSP effects + RVC models)."""
 
 
-def _fail(message: str) -> None:
+def _fail(message: str) -> NoReturn:
     # Plain print: typer.secho(err=True) crashed on a Windows console with
     # "OSError: Windows error 6" inside its colorama wrapper.
     print(f"Error: {message}", file=sys.stderr)
@@ -153,10 +154,26 @@ def run(
         str | None,
         typer.Option("--preset", "-p", help="Initial preset (name or .yaml). Default: none."),
     ] = None,
+    model: Annotated[
+        Path | None, typer.Option("--model", "-m", help="RVC model (.pth): start with this voice.")
+    ] = None,
+    index: IndexOpt = None,
+    pitch: PitchOpt = 0.0,
+    index_rate: IndexRateOpt = 0.75,
+    protect: ProtectOpt = 0.33,
+    device: DeviceOpt = "auto",
+    block_ms: BlockMsOpt = 100,
+    crossfade_ms: CrossfadeMsOpt = 30,
+    extra_ms: ExtraMsOpt = 1500,
+    lookahead_ms: LookaheadMsOpt = 50,
+    margin_ms: MarginMsOpt = 50,
+    gate_db: GateOpt = -55.0,
 ) -> None:
-    """Real-time voice changer. Keys 1-9 switch preset, 0 = passthrough, q or Ctrl+C quits."""
+    """Real-time voice changer. Keys 1-9 switch preset, m = RVC model, 0 = passthrough, q quits."""
     from voicechange.presets import PresetError
 
+    if preset is not None and model is not None:
+        _fail("use at most one of --preset or --model")
     try:
         validate_pair(list_devices(), input_device, output_device, SAMPLERATE)
     except DeviceError as exc:
@@ -169,6 +186,18 @@ def run(
         _fail(str(exc))
         return
 
+    rvc = None
+    if model is not None:
+        from voicechange.rvc.converter import ConversionParams
+
+        stream = _stream_params(block_ms, crossfade_ms, extra_ms, lookahead_ms, margin_ms, gate_db)
+        params = ConversionParams(pitch=pitch, index_rate=index_rate, protect=protect)
+        converter = _load_converter(model, index, device)
+        rvc = _rvc_effect(converter, params, stream, threaded=True, name=f"rvc {model.stem}")
+        typer.echo("Warming up the model...")
+        rvc.converter.warmup()
+        keymap["m"] = voice = rvc
+
     engine_cls = _load_engine()
     engine = engine_cls(
         input_device=input_device,
@@ -180,13 +209,15 @@ def run(
 
     budget_ms = 1000 * blocksize / SAMPLERATE
     try:
-        with engine, _key_reader() as keys:
+        with rvc or contextlib.nullcontext(), engine, _key_reader() as keys:
             lat_in, lat_out = engine.latency
             typer.echo(
                 f"Block: {blocksize} samples ({budget_ms:.1f} ms budget). "
                 f"Reported latency: in {1000 * lat_in:.1f} ms, out {1000 * lat_out:.1f} ms, "
                 f"total {1000 * (lat_in + lat_out):.1f} ms."
             )
+            if rvc is not None:
+                typer.echo(_rvc_latency(rvc))
             typer.echo("Keys: " + ", ".join(f"{k} {_describe(v)}" for k, v in keymap.items()))
             typer.echo("q or Ctrl+C to stop.")
             typer.echo(f"-> {_describe(voice)}")
@@ -198,6 +229,69 @@ def run(
         f"\nStopped. Input overflows: {engine.input_overflows}, "
         f"output underflows: {engine.output_underflows}."
     )
+    if rvc is not None:
+        typer.echo(_rvc_stats(rvc))
+
+
+def _rvc_latency(rvc) -> str:
+    s = rvc.converter.stream
+    ms = 1000 / SAMPLERATE
+    stitch = (rvc.converter.cf + rvc.converter.search) * ms
+    return (
+        f"RVC adds {rvc.latency_samples * ms:.0f} ms: block {1000 * s.block_s:.0f} "
+        f"+ margin {1000 * s.margin_s:.0f} + crossfade/search {stitch:.0f} "
+        f"+ lookahead {1000 * s.lookahead_s:.0f}. "
+        "Measure the device part with `voicechange latency`."
+    )
+
+
+def _rvc_stats(rvc) -> str:
+    mean, worst = rvc.processing_ms()
+    margin = 1000 * rvc.converter.stream.margin_s
+    text = (
+        f"RVC: {rvc.chunks} chunks ({rvc.gated} silent), {mean:.1f} ms mean / {worst:.1f} ms max "
+        f"per chunk, {rvc.underruns} underruns, {rvc.overflows} overflows."
+    )
+    if rvc.underruns or worst > margin:
+        text += " The GPU was late at times: raise --margin-ms (or --block-ms)."
+    return text
+
+
+@app.command()
+def latency(
+    input_device: Annotated[int, typer.Option("--input", "-i", help="Input device index.")],
+    output_device: Annotated[int, typer.Option("--output", "-o", help="Output device index.")],
+    blocksize: Annotated[
+        int, typer.Option(callback=_check_blocksize, help="Samples per block: 256, 512 or 1024.")
+    ] = 512,
+    repeats: Annotated[int, typer.Option(min=1, max=20, help="Probes to play.")] = 5,
+) -> None:
+    """Measure round-trip latency (output -> input). Loop the output back to the input first."""
+    from voicechange.audio.latency import LatencyError, measure
+
+    try:
+        validate_pair(list_devices(), input_device, output_device, SAMPLERATE)
+    except DeviceError as exc:
+        _fail(str(exc))
+        return
+    typer.echo(f"Playing {repeats} probes on device {output_device}, recording {input_device}...")
+    try:
+        result = measure(input_device, output_device, SAMPLERATE, blocksize, repeats)
+    except LatencyError as exc:
+        _fail(str(exc))
+        return
+    ms = [1000 * d for d in result.delays]
+    rep_in, rep_out = (1000 * x for x in result.reported)
+    typer.echo(
+        f"Round trip: {1000 * result.median:.1f} ms median "
+        f"(min {min(ms):.1f}, max {max(ms):.1f}; {len(ms)}/{result.probes} probes found)."
+    )
+    typer.echo(
+        f"Stream reports in {rep_in:.1f} + out {rep_out:.1f} = {rep_in + rep_out:.1f} ms; "
+        f"the rest is buffering the stream does not report."
+    )
+    if len(ms) < result.probes:
+        typer.echo("Some probes were lost: raise the volume or use a digital loop (VB-Cable).")
 
 
 @app.command()
@@ -209,13 +303,38 @@ def bench(
     preset: Annotated[
         list[str] | None, typer.Option("--preset", "-p", help="Preset(s) to measure. Default: all.")
     ] = None,
+    model: Annotated[
+        Path | None, typer.Option("--model", "-m", help="Time real-time chunks of this RVC model.")
+    ] = None,
+    index: IndexOpt = None,
+    device: DeviceOpt = "auto",
+    block_ms: BlockMsOpt = 100,
+    crossfade_ms: CrossfadeMsOpt = 30,
+    extra_ms: ExtraMsOpt = 1500,
+    lookahead_ms: LookaheadMsOpt = 50,
+    margin_ms: MarginMsOpt = 50,
 ) -> None:
-    """Time per block and real-time factor of each preset (synthetic voice, no devices)."""
+    """Time per block and real-time factor of each preset, or of an RVC model (no devices)."""
     from voicechange.bench import bench_effect, format_results, synthetic_voice
     from voicechange.presets import PresetError, list_presets, load_preset
 
-    names = preset or list_presets()
     audio = synthetic_voice(seconds)
+    if model is not None:
+        from voicechange.bench import bench_rvc
+        from voicechange.rvc.realtime import StreamingConverter
+
+        # Gate off: the synthetic voice is loud anyway, but time every chunk regardless.
+        stream = _stream_params(block_ms, crossfade_ms, extra_ms, lookahead_ms, margin_ms, -200.0)
+        sc = StreamingConverter(_load_converter(model, index, device), stream=stream)
+        sc.warmup()
+        result = bench_rvc(sc, audio)
+        callback_ms = 1000 * blocksize / SAMPLERATE
+        typer.echo(result.format(callback_ms))
+        if not result.ok(callback_ms):
+            raise typer.Exit(code=1)
+        return
+
+    names = preset or list_presets()
     results = []
     for name in names:
         try:
@@ -236,15 +355,8 @@ def _find_index(model_path: Path) -> Path | None:
     return candidates[0] if len(candidates) == 1 else None
 
 
-def _convert_with_model(
-    input_file: Path,
-    output_file: Path,
-    model: Path,
-    index: Path | None,
-    params,
-    device: str,
-) -> None:
-    from voicechange.audio.io import read_wav, write_wav
+def _load_converter(model: Path, index: Path | None, device: str):
+    """Load an RVC model (+ index, ContentVec, RMVPE) or exit with a clear error."""
     from voicechange.rvc.converter import VoiceConverter
     from voicechange.rvc.features import WeightsMissingError
     from voicechange.rvc.model import ModelError, pick_device
@@ -255,19 +367,92 @@ def _convert_with_model(
             typer.echo(f"Using index {index}")
     elif not index.is_file():
         _fail(f"index file not found: {index}")
-        return
     try:
         dev = pick_device(None if device == "auto" else device)
     except ModelError as exc:
         _fail(str(exc))
-        return
     if dev.type == "cpu":
         typer.echo("No CUDA GPU in use: converting on CPU (slow).")
     try:
-        converter = VoiceConverter.from_files(model, index, device=str(dev))
+        return VoiceConverter.from_files(model, index, device=str(dev))
     except (ModelError, WeightsMissingError) as exc:
         _fail(str(exc))
-        return
+
+
+def _stream_params(
+    block_ms: int,
+    crossfade_ms: int,
+    extra_ms: int,
+    lookahead_ms: int,
+    margin_ms: int,
+    gate_db: float,
+):
+    from voicechange.rvc.realtime import StreamParams
+
+    try:
+        return StreamParams(
+            block_s=block_ms / 1000,
+            crossfade_s=crossfade_ms / 1000,
+            extra_s=extra_ms / 1000,
+            lookahead_s=lookahead_ms / 1000,
+            margin_s=margin_ms / 1000,
+            gate_db=gate_db,
+        )
+    except ValueError as exc:
+        _fail(str(exc))
+
+
+def _rvc_effect(converter, params, stream, threaded: bool, name: str):
+    from voicechange.rvc.realtime import RVCEffect, StreamingConverter
+
+    return RVCEffect(
+        StreamingConverter(converter, params, stream), threaded=threaded, voice_name=name
+    )
+
+
+# Shared RVC options for run / process / bench.
+IndexOpt = Annotated[
+    Path | None,
+    typer.Option(help="RVC .index file. Default: the only .index next to the model, if any."),
+]
+PitchOpt = Annotated[
+    float, typer.Option(min=-24, max=24, help="RVC: semitones to shift your pitch.")
+]
+IndexRateOpt = Annotated[
+    float, typer.Option(min=0, max=1, help="RVC: how much to use the .index (0-1).")
+]
+ProtectOpt = Annotated[
+    float, typer.Option(min=0, max=0.5, help="RVC: protect consonants/breaths (0-0.5).")
+]
+DeviceOpt = Annotated[str, typer.Option(help="RVC: auto, cuda or cpu.")]
+BlockMsOpt = Annotated[
+    int, typer.Option(help="RVC real time: new audio per chunk (ms, multiple of 10).")
+]
+CrossfadeMsOpt = Annotated[int, typer.Option(help="RVC real time: crossfade between chunks (ms).")]
+ExtraMsOpt = Annotated[int, typer.Option(help="RVC real time: past audio used as context (ms).")]
+LookaheadMsOpt = Annotated[
+    int, typer.Option(help="RVC real time: future audio used as context (ms, adds latency).")
+]
+MarginMsOpt = Annotated[
+    int, typer.Option(help="RVC real time: head start for processing time (ms).")
+]
+GateOpt = Annotated[
+    float, typer.Option(help="RVC real time: chunks quieter than this (dBFS) are muted.")
+]
+
+
+def _convert_with_model(
+    input_file: Path,
+    output_file: Path,
+    model: Path,
+    index: Path | None,
+    params,
+    device: str,
+) -> None:
+    from voicechange.audio.io import read_wav, write_wav
+
+    converter = _load_converter(model, index, device)
+    dev = converter.device
     audio = read_wav(input_file)
     start = time.perf_counter()
     out = converter.convert(audio, params)
@@ -290,20 +475,20 @@ def process(
     model: Annotated[
         Path | None, typer.Option("--model", "-m", help="RVC model (.pth) for a character voice.")
     ] = None,
-    index: Annotated[
-        Path | None,
-        typer.Option(help="RVC .index file. Default: the only .index next to the model, if any."),
-    ] = None,
-    pitch: Annotated[
-        float, typer.Option(min=-24, max=24, help="RVC: semitones to shift your pitch.")
-    ] = 0.0,
-    index_rate: Annotated[
-        float, typer.Option(min=0, max=1, help="RVC: how much to use the .index (0-1).")
-    ] = 0.75,
-    protect: Annotated[
-        float, typer.Option(min=0, max=0.5, help="RVC: protect consonants/breaths (0-0.5).")
-    ] = 0.33,
-    device: Annotated[str, typer.Option(help="RVC: auto, cuda or cpu.")] = "auto",
+    index: IndexOpt = None,
+    pitch: PitchOpt = 0.0,
+    index_rate: IndexRateOpt = 0.75,
+    protect: ProtectOpt = 0.33,
+    device: DeviceOpt = "auto",
+    stream: Annotated[
+        bool,
+        typer.Option("--stream", help="RVC: convert in real-time chunks, to hear the joins."),
+    ] = False,
+    block_ms: BlockMsOpt = 100,
+    crossfade_ms: CrossfadeMsOpt = 30,
+    extra_ms: ExtraMsOpt = 1500,
+    lookahead_ms: LookaheadMsOpt = 50,
+    gate_db: GateOpt = -55.0,
     blocksize: Annotated[
         int, typer.Option(callback=_check_blocksize, help="Samples per block: 256, 512 or 1024.")
     ] = 512,
@@ -325,6 +510,21 @@ def process(
         from voicechange.rvc.converter import ConversionParams
 
         params = ConversionParams(pitch=pitch, index_rate=index_rate, protect=protect)
+        if stream:
+            chunks = _stream_params(block_ms, crossfade_ms, extra_ms, lookahead_ms, 0, gate_db)
+            converter = _load_converter(model, index, device)
+            effect = _rvc_effect(converter, params, chunks, threaded=False, name=model.stem)
+            try:
+                out = process_file(input_file, output_file, effect, blocksize)
+            except sf.LibsndfileError as exc:
+                _fail(f"cannot read {input_file}: {exc}")
+            mean, worst = effect.processing_ms()
+            typer.echo(
+                f"Wrote {output_file} ({len(out) / SAMPLERATE:.2f} s, model {model.stem}, "
+                f"{effect.chunks} chunks of {block_ms} ms, {mean:.1f} ms mean / {worst:.1f} ms "
+                f"max each, peak {float(abs(out).max(initial=0)):.2f})."
+            )
+            return
         try:
             _convert_with_model(input_file, output_file, model, index, params, device)
         except sf.LibsndfileError as exc:

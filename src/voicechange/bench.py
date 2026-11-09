@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from voicechange.effects import Effect
 from voicechange.effects.base import SAMPLERATE
+
+if TYPE_CHECKING:
+    from voicechange.rvc.realtime import StreamingConverter
 
 BUDGET_FRACTION = 0.25  # SPEC §6: mean time per block < 25 % of the block duration
 
@@ -79,3 +83,51 @@ def format_results(results: list[BenchResult]) -> str:
             f"{r.latency_ms:>6.0f} ms  {'OK' if r.ok else 'SLOW'}"
         )
     return "\n".join(rows)
+
+
+@dataclass(frozen=True)
+class RVCBenchResult:
+    chunk_ms: float
+    margin_ms: float
+    mean_ms: float
+    p99_ms: float
+    max_ms: float
+
+    @property
+    def rtf(self) -> float:
+        return self.mean_ms / self.chunk_ms
+
+    def ok(self, callback_ms: float) -> bool:
+        """The output must be ready before the head start runs out (ADR 0005)."""
+        return self.p99_ms + callback_ms <= self.margin_ms
+
+    def format(self, callback_ms: float) -> str:
+        verdict = "OK" if self.ok(callback_ms) else "SLOW: raise --margin-ms or --block-ms"
+        return (
+            f"Chunk {self.chunk_ms:.0f} ms: {self.mean_ms:.1f} ms mean, {self.p99_ms:.1f} p99, "
+            f"{self.max_ms:.1f} max (RTF {self.rtf:.2f}).\n"
+            f"Needs p99 + callback block ({callback_ms:.1f} ms) <= margin "
+            f"({self.margin_ms:.0f} ms): {verdict}"
+        )
+
+
+def bench_rvc(sc: StreamingConverter, audio: np.ndarray, warmup: int = 3) -> RVCBenchResult:
+    """Time `sc.process_chunk` over `audio`. Disable the silence gate to time the model."""
+    sc.reset()
+    x = audio[:, 0]
+    chunks = [x[i : i + sc.chunk] for i in range(0, len(x) - sc.chunk + 1, sc.chunk)]
+    for chunk in chunks[:warmup]:
+        sc.process_chunk(chunk)
+    times = np.empty(len(chunks))
+    for i, chunk in enumerate(chunks):
+        start = time.perf_counter()
+        sc.process_chunk(chunk)
+        times[i] = time.perf_counter() - start
+    ms = 1000 * times
+    return RVCBenchResult(
+        chunk_ms=1000 * sc.chunk / SAMPLERATE,
+        margin_ms=1000 * sc.stream.margin_s,
+        mean_ms=float(ms.mean()),
+        p99_ms=float(np.percentile(ms, 99)),
+        max_ms=float(ms.max()),
+    )
