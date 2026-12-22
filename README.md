@@ -94,7 +94,7 @@ It analyses the clips (only the first time), trains 200 epochs and shows one lin
 | Fix "not enough GPU memory" | `--batch-size 2`, or `--low-memory` (slower) |
 | Start again with the same name | `--overwrite`: it replaces the earlier voice |
 
-If you change the clips, `--resume` refuses: use another name or `--overwrite`. To keep an earlier epoch as the final voice, copy its `.pth` over `models/character.pth`. When you are happy, you can delete `models/training/character/`, which takes a lot of space.
+If you change the clips, `--resume` refuses: use another name or `--overwrite`. To keep an earlier epoch as the final voice, copy it over `models/character.pth` (training more with `--resume` replaces it with the latest). When you are happy, you can delete `models/training/character/`, which takes a lot of space.
 
 **3. Use it**
 

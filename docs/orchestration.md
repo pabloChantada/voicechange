@@ -55,4 +55,5 @@ Ya disponibles en la sesión; no hace falta instalar nada. Si en otra sesión fa
 | V2 Correcciones | — | Errores confirmados en V1 | Callback, ring buffer, worker | Tests y ruff | Aprueba |
 | V3 Latencia | Plan (hecho) | Solo si no basta con la configuración | Cambios en engine y bench | Interpreta las medidas | Mide en Windows |
 | M4 Interfaz | ADR 0006 (senior) | Senior | Pendiente: lo lanza la sesión principal | Tests, ruff y ventana en pantalla virtual (senior) | Confirma el ADR y prueba en Windows |
+| M6 Entrenamiento | Senior (ADR 0008) | Subagente | Subagente, en otro clon | Senior: tests, ruff y paridad con Applio | Entrena en la RTX 3060 y escucha |
 | V4 Cierre | — | — | — | Repasa las casillas | Escucha y confirma |

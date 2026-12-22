@@ -1,6 +1,6 @@
 # M6 — Entrenamiento dentro de la app: encargo
 
-> Aprobado por Chantada el 2026-12-22: «vamos a integrar el entrenamiento, así la aplicación es completa y no dependemos de terceros». Aún no hay código. Borrar este archivo cuando M6 se cierre.
+> Aprobado por Chantada el 2026-12-22: «vamos a integrar el entrenamiento, así la aplicación es completa y no dependemos de terceros». El paso 1 ya tiene código (ADR 0008) y espera la prueba en GPU. Borrar este archivo cuando M6 se cierre.
 
 Esto cambia lo que dicen hoy `SPEC.md` §1 («entrenar fuera de la app») y los ADR 0004 y 0007 («entrenar en Applio»).
 

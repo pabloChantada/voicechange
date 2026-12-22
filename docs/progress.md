@@ -5,7 +5,7 @@
 
 ## Estado (2026-12-22)
 
-**Etapa en la nube terminada.** Todo lo que se puede hacer sin GPU, micro, Windows ni audio real está hecho y probado con señales sintéticas. Lo siguiente depende de Chantada.
+**M6, paso 1 (entrenar desde la consola): código listo.** Está probado en CPU con redes diminutas. Lo siguiente depende de Chantada: entrenar en su GPU. Los pasos 2 y 3 de M6 van después de esa prueba.
 
 | Hito | Qué es | Hecho | Revisado por otro agente | Falta |
 |---|---|---|---|---|
@@ -15,7 +15,7 @@
 | V4 | Cierre de M3 en la RTX 3060 | — | — | Todo: prueba y escucha |
 | M4 | Ventana `voicechange ui` | Código, sin dependencias nuevas | Sí: lista para la prueba | Confirmar el ADR 0006 y probar en Windows |
 | M5 | Modelos de personaje | `voicechange dataset`, README y ADR 0007 | Sí, hasta `3366a00` («se puede fusionar»); los tres arreglos de después, no | Confirmar el ADR 0007, audio real y entrenar un modelo |
-| M6 | Entrenar modelos dentro de la app, sin Applio | Aprobado (2026-12-22), sin código | — | Todo: encargo en `docs/m6-training-brief.md` |
+| M6 | Entrenar modelos dentro de la app, sin Applio | Paso 1: `voicechange train`, `rvc download --training`, ADR 0008 | Sí, hasta `cdcd9af`; los arreglos de después (`fad158d` a `acbdbfd`), solo por el senior | Entrenar en la RTX 3060 y escuchar; después, pasos 2 y 3 (`docs/m6-training-brief.md`) |
 
 Las casillas de M3, M4 y M5 en `SPEC.md` siguen abiertas hasta que Chantada lo pruebe.
 
@@ -24,7 +24,7 @@ Las casillas de M3, M4 y M5 en `SPEC.md` siguen abiertas hasta que Chantada lo p
 1. Probar la ventana: lista «Qué probar de M4 en Windows».
 2. Medir la latencia y escuchar: pasos del «Plan de latencia (V3)».
 3. Leer la política de Riot, pasar `voicechange dataset` por la carpeta de un personaje y escuchar `clips/` y `rejected/`.
-4. Entrenar en Applio (README) y decidir si el personaje se reconoce.
+4. Entrenar con `voicechange train`, primero con su propia voz: lista «Qué probar de M6 en Windows». Después, un personaje, y decidir si se reconoce.
 
 ### Decisiones abiertas
 
@@ -65,8 +65,12 @@ Una fila por cambio, al cerrar cada hito. En «Tests» va el resultado real, tam
 | 2026-12-22 | M5 (revisión) | `dataset --overwrite` solo borra lo que hizo él | Podía borrar archivos tuyos con nombre parecido, y hasta los originales si `clips/` era un enlace; con `report.csv` abierto en Excel se perdían los clips | Solo lo que lista su informe; ante la duda se para sin tocar nada. Escribe lo nuevo antes de quitar lo viejo | 29 nuevos y 1 cambiado, pasan (Windows simulado) | Repetir con `--overwrite` y `report.csv` abierto en Excel: avisa y no se pierde nada | 546c602 |
 | 2026-12-22 | M5 (revisión) | `dataset` con archivos largos y nombres raros | 1239 MB con 11 min en estéreo; un nombre japonés paraba el programa al redirigir la salida | 171 MB y el mismo resultado, byte a byte; el nombre sale con `?` | 18 nuevos, pasan | Nada especial | 9091c30 |
 | 2026-12-22 | M5 (revisión) | `dataset --overwrite` no pierde clips editados | Borraba un clip recortado a mano; un segundo Ctrl+C podía borrar clips; reemplazaba un `report.csv` tuyo creado durante la primera pasada | El informe guarda tamaño y SHA-256: si no coinciden, se para y dice qué archivo es. La carpeta temporal se queda hasta terminar de deshacer | 12 nuevos y 3 cambiados, pasan | Recortar un clip y repetir con `--overwrite`: se para | «fix: keep edited clips…» |
+| 2026-12-22 | M6 | `voicechange train` | Había que entrenar en Applio | Entrena, para con Ctrl+C, sigue con `--resume` y deja `models/NOMBRE.pth` e `.index` | 101 nuevos en todo M6, pasan. Paridad con el código de Applio en CPU y fp32: diferencia 0 en lotes, pérdidas, pesos y `.pth` | La lista de abajo | a96aa04 |
+| 2026-12-22 | M6 | `rvc download --training` | Solo pesos para convertir | Baja también los dos pesos base. Sin SHA-256 fijado: no hay fuente fiable; compara con el que manda Hugging Face y lo muestra | Pasan (servidor simulado) | Descargar y apuntar los dos SHA-256 | 0ced6b7 |
+| 2026-12-22 | M6 (revisión) | Un modelo nunca usa el `.index` de otro | Al entrenar una voz, otra de `models/` sin índice cogía el suyo | Usa el de su nombre, o el único que no es de otro modelo | Pasan | Nada especial | fad158d |
+| 2026-12-22 | M6 (revisión) | Parar, reanudar y archivos bloqueados | Un archivo bloqueado o un fallo en la muestra podían tirar el entrenamiento; el segundo Ctrl+C decía «disco lleno» | Se guarda igual y el mensaje es el correcto. 36 cortes simulados: todos se recuperan | Pasan; 14 errores introducidos a propósito, los 14 detectados | Ctrl+C una y dos veces | acbdbfd |
 
-Resultados completos (nube, sin GPU ni micro, `-m "not audio_device and not gpu"`): antes de V2, 364 pasan, 7 saltados y 7 excluidos; después de V2, 412 pasan, 7 saltados y 7 excluidos. Con la revisión de V2 y M4, 521 pasan, 8 saltados (el nuevo es la ventana, que se prueba aparte) y 7 excluidos. Con la revisión de M4, 543 pasan, 8 saltados y 7 excluidos; los 10 de la ventana pasan aparte, en una pantalla virtual. Con el margen y M5, 589 pasan, 8 saltados y 7 excluidos. Con la revisión de M5, 636 pasan, 8 saltados y 7 excluidos. Al cerrar la etapa, 648 pasan, 8 saltados y 7 excluidos. Ruff sin avisos.
+Resultados completos (nube, sin GPU ni micro, `-m "not audio_device and not gpu"`): antes de V2, 364 pasan, 7 saltados y 7 excluidos; después de V2, 412 pasan, 7 saltados y 7 excluidos. Con la revisión de V2 y M4, 521 pasan, 8 saltados (el nuevo es la ventana, que se prueba aparte) y 7 excluidos. Con la revisión de M4, 543 pasan, 8 saltados y 7 excluidos; los 10 de la ventana pasan aparte, en una pantalla virtual. Con el margen y M5, 589 pasan, 8 saltados y 7 excluidos. Con la revisión de M5, 636 pasan, 8 saltados y 7 excluidos. Al cerrar la etapa, 648 pasan, 8 saltados y 7 excluidos. Con M6 paso 1, 771 pasan, 7 saltados y 7 excluidos. Ruff sin avisos.
 
 Pendiente de la prueba de Chantada: nada de esto se ha probado con un modelo RVC real, GPU, micro, VB-Cable ni en Windows. Los números salen de un conversor «identidad» y de señales sintéticas. No hay archivos de escucha porque en la nube no están los pesos de RVC: se generan con los pasos 5 y 6 del plan de latencia.
 
@@ -80,6 +84,16 @@ Pendiente de la prueba de Chantada: nada de esto se ha probado con un modelo RVC
 6. Tecla global en los dos modos, primero fuera del juego y luego dentro.
 7. Desconectar un dispositivo con el audio en marcha: tiene que pararse y avisar.
 8. Con un modelo RVC sonando, elegir otro mientras hablas: puede haber un corte de silencio al final de la carga, sin errores y sin que salga tu voz real. Con `run`, `CUDA graphs` tiene que decir «on».
+
+### Qué probar de M6 en Windows
+
+1. `uv run voicechange rvc download --training`: baja dos archivos. Apuntar los dos SHA-256 que muestra.
+2. Preparar 10 minutos o más de su propia voz: `uv run voicechange dataset in/me out/me`, y escuchar `out/me/clips`.
+3. Prueba corta: `uv run voicechange train out/me/clips --name me --epochs 2 --save-every 1`. Apuntar el tiempo por época y la memoria de la GPU (Administrador de tareas).
+4. Ctrl+C a mitad de época: tiene que decir que guarda. Seguir con `uv run voicechange train out/me/clips --name me --resume --epochs 200`.
+5. Escuchar `out/training/me/` (cada 10 épocas) y comparar con `original.wav`.
+6. `uv run voicechange process tests/fixtures/voice.wav out/me-test.wav -m models/me.pth`, y comparar con el modelo hecho en Applio (`my_voices_test`).
+7. Si va muy lento o la memoria pasa de 12 GB: `--batch-size 2` o `--low-memory`. Windows puede usar RAM en vez de dar error.
 
 ### Detección de `voicechange dataset` (M5)
 
@@ -123,4 +137,7 @@ Pruebas en Windows (`IN` = CABLE Output, `OUT` = CABLE Input):
 - Un error de la GPU se avisa, pero nunca se pasa solo a la voz real: la oirían los demás sin que Chantada lo sepa (V2).
 - En `run`, al volver a activar RVC hay ~250 ms de silencio. En la ventana no: el modelo sigue en marcha con el efecto apagado, y gasta GPU mientras hablas (ADR 0006).
 - El Python 3.11 que instala `uv` trae Tkinter; el del sistema en la nube no. La ventana se prueba con ese Python y `xvfb-run`.
+- `scripts/compare_applio_training.py --applio RUTA` compara nuestro entrenamiento con el código real de Applio (~1,5 min): pasarlo si se toca `rvc/training/`.
+- `torch.jit.script` redondea distinto en sus primeras ejecuciones (~1e-6): los tests de reanudar lo calientan antes.
+- Los pesos base de M6 no están probados: en la nube no se pueden descargar.
 - En la nube no hay GPU ni micro, y la red bloqueó `download-r2.pytorch.org` (2026-12-22).

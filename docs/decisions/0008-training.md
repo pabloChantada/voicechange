@@ -21,14 +21,14 @@ Until now a character voice needed a second program: `voicechange dataset` prepa
 
 `voicechange train CLIPS_DIR --name NAME`, in `rvc/training/`. The networks, losses and mel are Applio's files (`rvc/vendor/`); the loop, data and saving are ours.
 
-**The same as Applio:** RVC v2 at 48 kHz with f0 and HiFi-GAN NSF, discriminators, losses and their weights, AdamW, learning rate and decay, slices of 3 s, normalization, grouping by length, two silent slices, format of the `.pth` and `.index`. `scripts/compare_applio_training.py` runs Applio's real code next to ours and compares the results.
+**The same as Applio:** RVC v2 at 48 kHz with f0 and HiFi-GAN NSF, discriminators, losses and their weights, AdamW, learning rate and decay, slices of 3 s, normalization, grouping by length, two silent slices, format of the `.pth` and `.index`. `scripts/compare_applio_training.py` runs Applio's real code next to ours and compares the results: with a tiny generator and the real discriminator, 10 steps on the CPU in fp32, the difference is 0 in batches, losses, weights and `.pth`. It does not cover bf16, the index, or ContentVec and RMVPE.
 
 **Different, on purpose:**
 
 | What | Applio | Here | Why |
 |---|---|---|---|
 | Precision | fp16 with loss scaling | bf16 if the GPU has it (RTX 3060 does), else fp32; losses always in fp32 | bf16 does not overflow, so there is no scaling to go wrong |
-| Checkpoint | `G_*.pth` and `D_*.pth`, by epoch | One file, with the random state, at any step | They cannot get out of step, and going on is the same as not having stopped |
+| Checkpoint | `G_*.pth` and `D_*.pth`, by epoch | One file, with the random state, at any step | They cannot get out of step, and going on gives the same as not having stopped (rounding apart: the first runs of a PyTorch process can differ by about 1e-6) |
 | Slicing | Finds silences again | Clips from `voicechange dataset` are cut directly | They have no silences left |
 | Index of more than 200,000 frames (~65 min) | k-means from scikit-learn | k-means from FAISS | scikit-learn is not one of our dependencies |
 | Logs | TensorBoard | One line, `losses.csv` and an audio sample | No new dependencies |
@@ -47,14 +47,15 @@ out/training/NAME/                    samples to listen to
 
 ### Safety
 
-- Nothing is replaced without `--resume` or `--overwrite`. `--resume` also refuses if `NAME.pth` is not the one that this training wrote, or if the clips changed.
+- Nothing is replaced without `--resume` or `--overwrite`. `--resume` also refuses if `NAME.pth` or `NAME.index` were not made by this training, or if the clips changed.
 - Every file is written apart and then renamed. A power cut or a full disk leaves the previous one.
+- The same name cannot be trained twice at once.
 - The first Ctrl+C finishes the step, saves and leaves a usable voice. The second one stops at once.
 - `.pth` files are read with `weights_only=True`: they cannot run code.
 
 ### Base models
 
-`voicechange rvc download --training` takes them from the same Applio repository as the other weights. **No trustworthy published SHA-256 was found** for them (looked in Applio, in the official RVC repository and on the web), and Hugging Face could not be opened from the development environment. So none is pinned: the download is compared with the hash that Hugging Face sends, and shown. This finds a broken download, not a file replaced at the source. When Chantada has downloaded them, the two hashes can be pinned.
+`voicechange rvc download --training` takes them from the same Applio repository as the other weights. **No trustworthy published SHA-256 was found** for them (looked in Applio, in the official RVC repository and on the web), and Hugging Face could not be opened from the development environment. So none is pinned: the download is compared with the hash that Hugging Face sends (or only with the size, if it sends no hash: it says which) and its SHA-256 is shown. This finds a broken download, not a file replaced at the source. When Chantada has downloaded them, the two hashes can be pinned.
 
 Training without them needs `--from-scratch`, and sounds bad with the audio of one character.
 
@@ -62,7 +63,7 @@ Training without them needs `--from-scratch`, and sounds bad with the audio of o
 
 - Quality, time and memory on a GPU. `--batch-size 4` is Applio's default, not a measurement on the RTX 3060.
 - That the real base models load: only their format is known.
-- Windows: Ctrl+C, files open in other programs, sleep during a long training.
+- Windows: Ctrl+C (some maths libraries can close the program at the first one: try it early), files open in other programs, sleep during a long training.
 
 ## Consequences
 
