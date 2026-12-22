@@ -1,8 +1,9 @@
 """Everything the window does, without a window, so it can be tested without a screen.
 
-All methods belong to the window's thread. Two other threads exist: one loads models
-and leaves the result in a queue that `poll` reads; the other watches the global key
-and only sets `enabled`.
+All methods belong to the window's thread. Three other threads exist: one loads models
+and leaves the result in a queue that `poll` reads; one switches and closes voices, which
+can wait for a chunk on the GPU; and one watches the global key and only sets `enabled`.
+What the window shows is always read from the engine, never from what was asked for.
 """
 
 from __future__ import annotations
@@ -11,8 +12,10 @@ import enum
 import queue
 import threading
 import time
+import weakref
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Literal
 
@@ -79,6 +82,38 @@ def _load_model(path: Path, params, notify, cancelled) -> Effect:
     return load_rvc(path, params=params, notify=notify, cancelled=cancelled)
 
 
+class _Switcher:
+    """Runs what may wait for a voice's worker, one job at a time, off the window's thread."""
+
+    def __init__(self, report: Callable[[str], None]) -> None:
+        self._report = report
+        self._jobs: queue.Queue = queue.Queue()
+        self._thread = threading.Thread(target=self._run, name="voice-switcher", daemon=True)
+        self._thread.start()
+
+    @property
+    def idle(self) -> bool:
+        return self._jobs.unfinished_tasks == 0
+
+    def add(self, job: Callable[[], object]) -> None:
+        self._jobs.put(job)
+
+    def finish(self) -> None:
+        self._jobs.put(None)
+
+    def join(self, timeout: float) -> bool:
+        self._thread.join(timeout)
+        return not self._thread.is_alive()
+
+    def _run(self) -> None:
+        while (job := self._jobs.get()) is not None:
+            try:
+                job()
+            except Exception as exc:
+                self._report(str(exc) or type(exc).__name__)
+            self._jobs.task_done()
+
+
 def _is_model(voice_id: str) -> bool:
     return voice_id.startswith("model:")
 
@@ -109,7 +144,10 @@ class Controller:
         self.session: Session | None = None
         self.hotkey: Hotkey | None = None
         self._watch = FailureWatch(clock=clock)
-        self._active_id: str | None = None  # voice in the session
+        self._ids: weakref.WeakKeyDictionary[Effect, str] = weakref.WeakKeyDictionary()
+        self._target_id: str | None = None  # last voice given to the session
+        self._switch_errors: queue.SimpleQueue = queue.SimpleQueue()
+        self._switcher = _Switcher(self._switch_errors.put)
         self._start_when_loaded = False
         self._model: tuple[str, Effect] | None = None  # last model loaded, kept in memory
         self._loading: str | None = None
@@ -174,10 +212,13 @@ class Controller:
     def _find(self, devices: list[Device], ref: DeviceRef | None, kind: str) -> Device | None:
         if ref is None:
             return None
-        for device in devices:
-            if (device.info.name, device.info.hostapi) == (ref.name, ref.hostapi):
-                return device
-        self._say(f"The last {kind} device, {ref.name}, is not connected.")
+        same = [d for d in devices if (d.info.name, d.info.hostapi) == (ref.name, ref.hostapi)]
+        if len(same) == 1:
+            return same[0]
+        if same:
+            self._say(f"There are {len(same)} {kind} devices called {ref.name}: choose one.")
+        else:
+            self._say(f"The last {kind} device, {ref.name}, is not connected.")
         return None
 
     def select_device(self, kind: Literal["input", "output"], device: Device) -> None:
@@ -200,11 +241,11 @@ class Controller:
     def _use_voice(self) -> None:
         """Bring the selected voice to the session; if it is a model, load it first."""
         voice_id = self.voice_id
-        if voice_id is None:
+        if voice_id is None or voice_id == self._target_id:
             return
-        if voice_id == self._active_id:
-            voice = self.session.voice if self.session is not None else None
-        elif self._model is not None and self._model[0] == voice_id:
+        if self.session is None and not self._switcher.idle:
+            return  # the last voice is still stopping; `poll` tries again
+        if self._model is not None and self._model[0] == voice_id:
             voice = self._model[1]
         elif _is_model(voice_id):
             if self._loading is None:
@@ -216,20 +257,34 @@ class Controller:
             except PresetError as exc:
                 self._voice_failed(str(exc))
                 return
-        if voice is None:
-            return
+        self._ids[voice] = voice_id
         if self.session is not None:
-            self.session.select(voice)
-            self._active_id = voice_id
+            self._target_id = voice_id
+            self._switcher.add(partial(self.session.select, voice))
         elif self._start_when_loaded:
             self._open(voice_id, voice)
 
     def _voice_failed(self, reason: str) -> None:
         self._say(f"Could not load {_name(self.voice_id or '')}: {reason}")
         self._start_when_loaded = False
-        if self._active_id is not None:  # keep what is playing
-            self.voice_id = self.settings.voice = self._active_id
+        if self._target_id is not None:  # keep what is playing
+            self.voice_id = self.settings.voice = self._target_id
             self._save()
+
+    @property
+    def _active_id(self) -> str | None:
+        """The voice that sounds now, whatever is on its way."""
+        voice = self.session.voice if self.session is not None else None
+        return self._ids.get(voice) if voice is not None else None
+
+    def _check_switches(self) -> None:
+        try:
+            reason = self._switch_errors.get_nowait()
+        except queue.Empty:
+            return
+        self._say(f"Could not change the voice: {reason}")
+        if self.session is not None:
+            self._target_id = self.voice_id = self.settings.voice = self._active_id
 
     def _load(self, voice_id: str) -> None:
         pitch = self._pitch_of(voice_id)
@@ -269,7 +324,7 @@ class Controller:
         elif wanted:
             result.set_pitch(self._pitch_of(voice_id))  # it may have changed meanwhile
             self._model = (voice_id, result)
-        if self.session is not None or self._start_when_loaded:
+        if self.session is not None:
             self._use_voice()
 
     @property
@@ -338,17 +393,18 @@ class Controller:
         except Exception as exc:  # PortAudio has its own exceptions
             self._say(f"Could not open the audio devices: {exc}")
             return
-        self._active_id = voice_id
+        self._target_id = voice_id
         self.session = session
 
     def stop(self) -> None:
         self._start_when_loaded = False
-        session, self.session, self._active_id = self.session, None, None
+        session, self.session, self._target_id = self.session, None, None
         if session is not None:
             try:
-                session.stop()
+                session.stop_audio()
             except Exception as exc:  # e.g. the device was unplugged
                 self._say(f"The audio device did not close cleanly: {exc}")
+            self._switcher.add(session.close_voice)  # after any switch still in the queue
 
     @property
     def enabled(self) -> bool:
@@ -395,8 +451,7 @@ class Controller:
 
     def _tail_s(self) -> float:
         session = self.session
-        voice = session.voice if session is not None else None
-        return voice.latency_samples / SAMPLERATE if voice is not None else 0.0
+        return session.tail_s if session is not None else 0.0
 
     def _watch_key(self) -> None:
         if self.hotkey is not None:
@@ -425,21 +480,24 @@ class Controller:
     def poll(self) -> View:
         """Finish pending work and describe the current state. Call it ~20 times per second."""
         self._collect_model()
+        self._check_switches()
+        if self._start_when_loaded:
+            self._use_voice()
         if self.session is not None and not self.session.engine.active:
             self.stop()
             self._say("The audio stopped: was a device disconnected?")
-        error = self._watch.check(self.session.voice if self.session is not None else None)
-        if error is not None:
-            self._messages[:] = [f"The voice is failing: {error}"]
+        voice = self.session.voice if self.session is not None else None
+        self._watch.check(voice)
+        failure = [f"The voice is failing: {voice.error}"] if self._watch.failing else []
         state, headline, detail = self._describe()
         return View(
             state=state,
             headline=headline,
             detail=detail,
-            message="\n".join(self._messages),
+            message="\n".join(self._messages + failure),
             status=self._status(),
             level=self._level(),
-            busy=self._loading is not None,
+            busy=self._loading is not None or not self._switcher.idle,
         )
 
     def _describe(self) -> tuple[State, str, str]:
@@ -464,7 +522,8 @@ class Controller:
             return ""
         engine, voice = self.session.engine, self.session.voice
         cuts = engine.output_underflows + getattr(voice, "underruns", 0)
-        return f"Latency: at least {1000 * self.session.latency_s:.0f} ms. Cuts: {cuts}."
+        text = f"Latency: at least {1000 * self.session.latency_s:.0f} ms. Cuts: {cuts}."
+        return text + (f" Failed parts: {voice.failed}." if voice.failed else "")
 
     def _level(self) -> float:
         peak = self.session.engine.peak if self.session is not None else 0.0
@@ -475,16 +534,17 @@ class Controller:
     # -- closing -----------------------------------------------------------------------
 
     def close(self) -> None:
-        """Stop the audio and the key at once. A model that is loading ends by itself."""
+        """Stop the audio and the key at once. What is loading or stopping ends by itself."""
         self._closed.set()
         self.stop()
+        self._switcher.finish()
         if self.hotkey is not None:
             self.hotkey.stop()
             self.hotkey = None
 
     def wait_closed(self, timeout: float) -> bool:
-        """Wait for a model that was loading: leaving while the GPU works can crash the exit."""
+        """Wait for what uses the GPU: leaving in the middle can crash the exit."""
         if self._loader is not None:
             self._loader.join(timeout)
-            return not self._loader.is_alive()
-        return True
+        stopped = self._switcher.join(timeout)
+        return stopped and (self._loader is None or not self._loader.is_alive())

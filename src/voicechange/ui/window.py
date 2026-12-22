@@ -28,6 +28,7 @@ class Window:
         self.root = root
         self.controller = controller
         self._drawn: tuple | None = None
+        self._pitch_of: str | None = None  # voice whose pitch the box shows
         self._timer: str | None = None
         root.title("voicechange")
         root.resizable(False, False)
@@ -128,7 +129,10 @@ class Window:
         c.select_device(kind, devices[box.current()])
 
     def _voice(self) -> None:
-        self.controller.select_voice(self.controller.voices[self.voice_box.current()].id)
+        chosen = self.controller.voices[self.voice_box.current()].id
+        self.apply_pitch()  # what is typed in the box belongs to the voice so far
+        self.controller.select_voice(chosen)
+        self._draw()
 
     def apply_pitch(self) -> None:
         try:
@@ -178,6 +182,9 @@ class Window:
             box.configure(state="readonly" if stopped else "disabled")
         self.voice_box.set(next((v.label for v in c.voices if v.id == c.voice_id), ""))
         self.pitch_box.configure(state="normal" if c.can_pitch else "disabled")
+        if self._pitch_of != c.voice_id:  # always, or it would be saved for the new voice
+            self._pitch_of = c.voice_id
+            self.pitch.set(f"{c.pitch:g}")
         # Not `focus_get()`: it raises KeyError while the list of a Combobox is open.
         if str(self.root.tk.call("focus")) != str(self.pitch_box):  # not while the user types
             self.pitch.set(f"{c.pitch:g}")

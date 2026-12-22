@@ -180,13 +180,13 @@ def test_a_new_start_never_begins_with_the_effect_off(rig):
     assert rig.c.poll().state is State.STOPPED
     rig.c.toggle()  # nothing to toggle while stopped
     rig.c.start()
-    assert rig.c.poll().state is State.ON
+    assert rig.settle().state is State.ON
 
 
 def test_switching_presets_while_running(rig):
     rig.ready().start()
     rig.c.select_voice("preset:grave")
-    assert "grave" in rig.c.poll().headline
+    assert "grave" in rig.settle().headline
     assert rig.c.session.voice.voice_name == "grave"
 
 
@@ -317,7 +317,7 @@ def test_a_model_already_loaded_is_not_loaded_again(rig):
     rig.settle()
     rig.c.select_voice("preset:robot")
     rig.c.select_voice(AHRI)
-    assert "ahri" in rig.c.poll().headline and len(rig.load_threads) == 1
+    assert "ahri" in rig.settle().headline and len(rig.load_threads) == 1
 
 
 def test_stopping_and_starting_again_resets_the_voice(rig):
@@ -325,6 +325,7 @@ def test_stopping_and_starting_again_resets_the_voice(rig):
     rig.settle()
     rig.c.stop()
     rig.c.start()
+    rig.settle()
     log = rig.loaded["ahri"].log
     assert log[-2:] == ["reset", "start"]  # no old audio left in its buffers
 
@@ -389,6 +390,95 @@ def test_pitch_out_of_range_is_limited(make_rig):
     assert rig.c.pitch == -24
 
 
+# -- a voice that is slow to stop (its worker can be in the middle of a chunk) ------------
+
+
+@pytest.fixture
+def slow(rig):
+    """A running model whose worker takes as long as the test wants to stop."""
+    rig.ready(AHRI).start()
+    rig.settle()
+    voice = rig.loaded["ahri"]
+    rig.release = threading.Event()
+
+    def close():
+        voice.log.append("closing")
+        assert rig.release.wait(5)
+        voice.log.append("close")
+
+    voice.close = close
+    yield rig
+    rig.release.set()
+
+
+def test_switching_voices_does_not_wait_for_the_old_one(slow):
+    start = time.monotonic()
+    slow.c.select_voice("preset:robot")
+    view = slow.settle(lambda v: "robot" in v.headline)
+    assert view.state is State.ON and view.busy
+    assert time.monotonic() - start < 1
+    assert "close" not in slow.loaded["ahri"].log
+
+
+def test_the_banner_is_true_while_the_old_voice_stops(slow):
+    slow.c.select_voice("preset:robot")
+    slow.settle(lambda v: "robot" in v.headline)
+    slow.c._set_enabled(False)  # the global key
+    assert slow.c.poll().state is State.OFF
+
+
+def test_the_banner_names_the_voice_that_sounds_until_the_change(rig):
+    rig.ready().start()
+    rig.settle()
+    hold = threading.Event()
+    rig.c._switcher.add(lambda: hold.wait(5))  # something slow is before it in the queue
+    rig.c.select_voice("preset:grave")
+    assert "robot" in rig.c.poll().headline and rig.c.session.voice.voice_name == "robot"
+    hold.set()
+    assert "grave" in rig.settle().headline
+
+
+def test_stop_silences_at_once_even_if_the_voice_is_slow(slow):
+    engine = slow.c.session.engine
+    start = time.monotonic()
+    slow.c.stop()
+    assert time.monotonic() - start < 1 and not engine.active
+    assert slow.c.poll().state is State.STOPPED
+
+
+def test_starting_again_waits_for_the_old_worker(slow):
+    # Two workers on the same model would mix their audio.
+    slow.c.stop()
+    slow.c.start()
+    assert slow.c.poll().state is State.LOADING and slow.c.session is None
+    slow.release.set()
+    assert slow.settle().state is State.ON
+    log = slow.loaded["ahri"].log
+    assert log.index("close") < len(log) - 1 and log[-2:] == ["reset", "start"]
+
+
+def test_closing_the_window_does_not_wait_for_the_voice(slow):
+    start = time.monotonic()
+    slow.c.close()
+    assert time.monotonic() - start < 1
+    assert not slow.c.wait_closed(0.01)
+    slow.release.set()
+    assert slow.c.wait_closed(5)
+
+
+def test_a_switch_that_goes_wrong_is_reported(rig, monkeypatch):
+    rig.ready().start()
+
+    def broken(voice):
+        raise RuntimeError("cannot start new thread")
+
+    monkeypatch.setattr(rig.c.session, "select", broken)
+    rig.c.select_voice("preset:grave")
+    view = rig.settle()
+    assert "cannot start new thread" in view.message and "robot" in view.headline
+    assert rig.c.voice_id == "preset:robot"
+
+
 # -- a voice that fails ----------------------------------------------------------------
 
 
@@ -402,7 +492,9 @@ def test_a_failing_voice_is_shown_and_never_becomes_the_real_voice(rig):
     assert "CUDA out of memory" in view.message
     assert not rig.c.session.engine.bypass and rig.c.session.voice is voice
     rig.now += 5  # no new failures: it works again
-    assert rig.c.poll().state is State.ON
+    view = rig.c.poll()
+    assert view.state is State.ON and view.message == ""
+    assert "Failed parts: 3" in view.status  # but it is not hidden
     rig.now += 60
     voice.failed, voice.error = 4, "RuntimeError: device lost"
     view = rig.c.poll()
@@ -429,6 +521,17 @@ def test_devices_are_found_by_name_when_windows_renumbers_them(make_rig):
     rig.devices = [DeviceInfo(9, "Mic", API, 1, 0, 48000.0)]
     rig.c.refresh_devices()
     assert rig.c.input.info.index == 9
+
+
+def test_two_devices_with_the_remembered_name_are_not_guessed(make_rig):
+    rig = make_rig(Settings(input=DeviceRef(name="Mic", hostapi=API)))
+    rig.devices = [DEVICES[1], DeviceInfo(7, "Mic", API, 1, 0, 48000.0), DEVICES[2]]
+    rig.c.refresh_devices()
+    assert rig.c.input is None
+    message = rig.c.poll().message
+    assert "Mic" in message and "2" in message
+    rig.c.start()
+    assert "an input device" in rig.c.poll().message
 
 
 def test_missing_device_and_voice_are_reported_and_kept(make_rig):
@@ -458,7 +561,7 @@ def test_settings_that_cannot_be_saved_do_not_stop_anything(rig, monkeypatch):
     rig.ready().start()
     monkeypatch.setattr(controller_module, "save_settings", full)
     rig.c.select_voice("preset:grave")
-    view = rig.c.poll()
+    view = rig.settle()
     assert view.state is State.ON and "grave" in view.headline and "disk full" in view.message
 
 
@@ -489,7 +592,12 @@ def test_push_to_talk_starts_off_and_is_on_while_held(rig):
     wait_for(lambda: rig.c.poll().state is State.ON)
     rig.down = False
     wait_for(lambda: rig.c.hotkey._off_at is not None or not rig.c.enabled)
-    rig.now += 1  # past the tail
+    tail = rig.c.session.tail_s
+    assert tail > 0.05  # `robot` adds ~50 ms; the devices and two blocks come on top
+    rig.now += tail - 0.001
+    time.sleep(0.05)
+    assert rig.c.enabled  # what was said while holding has not come out yet
+    rig.now += 1
     wait_for(lambda: rig.c.poll().state is State.OFF)
 
 
@@ -573,4 +681,4 @@ def test_real_rvc_voice_is_ready_the_moment_the_effect_comes_on(rig):
     rig.c.toggle()
     assert np.abs(engine.play(x[:512])).max() > 0.3  # converted voice at once, no silence
     rig.c.stop()
-    assert effect._thread is None
+    wait_for(lambda: effect._thread is None)

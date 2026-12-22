@@ -1,5 +1,6 @@
 """Smoke check of the real window. Skipped where there is no Tk or no screen (e.g. CI)."""
 
+import threading
 import time
 
 import pytest
@@ -31,7 +32,8 @@ def root():
 @pytest.fixture
 def window(root, tmp_path):
     (tmp_path / "models").mkdir()
-    (tmp_path / "models" / "ahri.pth").touch()
+    for name in ("ahri.pth", "garen.pth"):
+        (tmp_path / "models" / name).touch()
 
     def slow_load(path, params, notify, cancelled):
         time.sleep(0.2)
@@ -119,6 +121,45 @@ def test_pitch_key_and_mode_reach_the_controller(window):
     assert (window.controller.key, window.controller.mode) == ("F8", "push_to_talk")
     choose(window, window.key_box, window.key_box["values"][0])
     assert window.controller.key is None
+
+
+def test_pitch_never_goes_to_another_model(window):
+    c = window.controller
+    ready(window, "ahri (model)")
+    window.pitch_box.focus_force()
+    window.pitch.set("12")
+    window.apply_pitch()
+    window.pitch.set("13")  # typed, Enter not pressed
+    choose(window, window.voice_box, "garen (model)")  # with the wheel: the box keeps the focus
+    assert window.pitch.get() == "0"
+    window.apply_pitch()
+    assert c.settings.pitch == {"model:ahri.pth": 13}
+
+
+def test_pitch_box_follows_a_voice_that_goes_back(window):
+    c = window.controller
+    ready(window, "ahri (model)")
+    window.pitch.set("12")
+    window.apply_pitch()
+    window.start_button.invoke()
+    pump(window, lambda: "EFFECT ON: ahri" in window.headline["text"])
+
+    fail = threading.Event()
+
+    def broken(*args, **kwargs):
+        fail.wait(5)
+        raise RuntimeError("bad file")
+
+    c._load_model = broken
+    window.pitch_box.focus_force()
+    choose(window, window.voice_box, "garen (model)")
+    window.pitch.set("5")
+    window.apply_pitch()
+    fail.set()
+    pump(window, lambda: "bad file" in window.message["text"])
+    assert window.voice_box.get() == "ahri (model)" and window.pitch.get() == "12"
+    window.apply_pitch()
+    assert c.settings.pitch["model:ahri.pth"] == 12
 
 
 def test_closing_while_a_model_loads(window):

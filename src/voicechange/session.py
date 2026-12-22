@@ -112,8 +112,10 @@ class Session:
             samplerate=SAMPLERATE,
             effect=voice,
         )
+        self.blocksize = blocksize
         self.running = False
         self.enabled = enabled
+        self.device_latency = (0.0, 0.0)  # (input, output) reported by the stream when it opens
 
     @property
     def voice(self) -> Effect | None:
@@ -132,7 +134,17 @@ class Session:
     def latency_s(self) -> float:
         """Reported by the stream + added by the voice. Real devices add more (ADR 0005)."""
         added = self.voice.latency_samples if self.voice is not None else 0
-        return sum(self.engine.latency) + added / SAMPLERATE
+        return sum(self.device_latency) + added / SAMPLERATE
+
+    @property
+    def tail_s(self) -> float:
+        """How long after a push-to-talk key is released its last word is still coming out.
+
+        What is said at that moment has yet to cross the input, the voice and up to two
+        blocks. Too long only means a bit more effect; too short lets the real voice out.
+        """
+        added = self.voice.latency_samples if self.voice is not None else 0
+        return self.device_latency[0] + (added + 2 * self.blocksize) / SAMPLERATE
 
     def start(self) -> None:
         if self.voice is not None:
@@ -143,17 +155,27 @@ class Session:
             if self.voice is not None:
                 self.voice.close()
             raise
+        self.device_latency = tuple(self.engine.latency)
         self.running = True
 
     def stop(self) -> None:
         if not self.running:
             return
-        self.running = False
         try:
-            self.engine.__exit__(None, None, None)
+            self.stop_audio()
         finally:
-            if self.voice is not None:
-                self.voice.close()
+            self.close_voice()
+
+    def stop_audio(self) -> None:
+        """Close the stream at once. `close_voice` must follow, on any thread."""
+        if self.running:
+            self.running = False
+            self.engine.__exit__(None, None, None)
+
+    def close_voice(self) -> None:
+        """Stop the voice's worker. It may wait for the chunk being converted."""
+        if self.voice is not None:
+            self.voice.close()
 
     def __enter__(self) -> Session:
         self.start()
@@ -163,7 +185,10 @@ class Session:
         self.stop()
 
     def select(self, voice: Effect | None) -> bool:
-        """Switch voices without stopping the stream. False if it was already the active one."""
+        """Switch voices without stopping the stream. False if it was already the active one.
+
+        The new voice sounds before this returns: then it waits for the old one's worker.
+        """
         old = self.voice
         if voice is old:
             return False  # resetting it here would race with the callback

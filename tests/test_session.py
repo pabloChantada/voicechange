@@ -67,6 +67,28 @@ def test_latency_adds_devices_and_voice():
         assert session.latency_s == pytest.approx(0.28)
 
 
+def test_tail_covers_the_input_delay_the_voice_and_two_blocks():
+    # Push-to-talk keeps the effect on this long after the key is released.
+    voice = FakeVoice(latency_samples=4800)
+    session = Session(FakeEngine, 1, 2, blocksize=512, voice=voice)
+    assert session.tail_s >= 0.1  # also before the stream is open
+    with session:
+        assert session.tail_s == pytest.approx(0.1 + 0.010 + 2 * 512 / 48_000)
+        engine = session.engine
+        del engine.latency  # asked once, at the start: a closing stream cannot break the key
+        assert session.tail_s > 0.1
+
+
+def test_the_audio_stops_before_waiting_for_the_voice():
+    voice = FakeVoice()
+    session = Session(FakeEngine, 1, 2, voice=voice)
+    session.start()
+    session.stop_audio()
+    assert not session.engine.active and "close" not in voice.log
+    session.close_voice()
+    assert voice.log[-1] == "close"
+
+
 def test_list_models(tmp_path):
     for name in ("b.pth", "ahri/ahri.pth", "ahri/ahri.index", "predictors/rmvpe.pt"):
         (tmp_path / name).parent.mkdir(exist_ok=True)
