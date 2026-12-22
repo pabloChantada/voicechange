@@ -159,11 +159,8 @@ class StreamingConverter:
 
         if np.sqrt(np.mean(x**2)) < self.gate:
             # Silence: skip the GPU, let the held-back tail fade out.
-            out = np.zeros(self.chunk, dtype=np.float32)
-            out[: self.cf] = self.tail * self.fade_out
-            self.tail[:] = 0
             self.gated = True
-            return out
+            return self.silent_chunk()
 
         self.gated = False
 
@@ -177,6 +174,13 @@ class StreamingConverter:
         out[: self.cf] = out[: self.cf] * self.fade_in + self.tail * self.fade_out
         self.tail = y[offset + self.chunk : offset + self.chunk + self.cf].copy()
         np.clip(out, -1.0, 1.0, out=out)
+        return out
+
+    def silent_chunk(self) -> np.ndarray:
+        """One chunk of silence that starts by fading out the held-back tail."""
+        out = np.zeros(self.chunk, dtype=np.float32)
+        out[: self.cf] = self.tail * self.fade_out
+        self.tail = np.zeros(self.cf, dtype=np.float32)
         return out
 
     def warmup(self, graphs: bool = True) -> None:
@@ -207,9 +211,11 @@ class RVCEffect(Effect):
     """RVC voice for the audio callback.
 
     `threaded=True` (real time): a worker thread converts chunks; `process` never
-    waits and outputs silence if the worker is late (counted in `underruns`).
+    waits and outputs silence if the worker is late (counted in `underruns`). A chunk
+    that raises comes out silent too (`failed`, `error`) and the worker goes on with
+    the next one, so a passing problem such as a full GPU does not end the voice.
     `threaded=False` (files, tests): chunks are converted inside `process`, so the
-    result does not depend on the block size.
+    result does not depend on the block size, and errors are raised.
 
     Call `start()` before the stream and `close()` after (or use `with`).
     """
@@ -253,7 +259,8 @@ class RVCEffect(Effect):
         self._out.clear()
         self._out.write(np.zeros(self.head_start, dtype=np.float32))
         self._deficit = 0
-        self.chunks = self.gated = self.underruns = self.overflows = 0
+        self.chunks = self.gated = self.underruns = self.overflows = self.failed = 0
+        self.error: str | None = None  # last chunk failure, for the control thread to report
         if running:
             self.start()
 
@@ -290,7 +297,16 @@ class RVCEffect(Effect):
         while self._in.available() >= self.converter.chunk:
             self._in.read_into(self._chunk_in)
             start = time.perf_counter()
-            out = self.converter.process_chunk(self._chunk_in)
+            try:
+                out = self.converter.process_chunk(self._chunk_in)
+            except Exception as exc:
+                if not self.threaded:
+                    raise
+                # Keep only text: the exception would hold on to GPU tensors.
+                message = (str(exc).splitlines() or [""])[0]
+                self.error = f"{type(exc).__name__}: {message}"
+                self.failed += 1
+                out = self.converter.silent_chunk()
             self._times[self.chunks % len(self._times)] = time.perf_counter() - start
             self.gated += self.converter.gated
             self.chunks += 1

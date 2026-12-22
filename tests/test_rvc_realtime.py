@@ -298,3 +298,70 @@ def test_latency_and_audio_come_back_after_a_long_stall(stall_s, margin_s):
     settled = stall.stop + 2 * effect.latency_samples + SR // 2
     delayed = highpassed(x)[settled - effect.latency_samples : len(y) - effect.latency_samples]
     np.testing.assert_allclose(y[settled:], delayed, atol=2e-3)
+
+
+# -- a chunk that fails ------------------------------------------------------------------
+
+
+def fail_chunks(monkeypatch, converter, failing):
+    """Make `converter` raise on the chunk numbers in `failing` (counting from 0)."""
+    synthesize, calls = converter._synthesize, []
+
+    def flaky():
+        calls.append(1)
+        if len(calls) - 1 in failing:
+            raise RuntimeError("CUDA out of memory\nmore details")
+        return synthesize()
+
+    monkeypatch.setattr(converter, "_synthesize", flaky)
+
+
+def test_worker_survives_a_failed_chunk(monkeypatch):
+    effect = RVCEffect(IdentityConverter())
+    fail_chunks(monkeypatch, effect.converter, {5, 6})
+    x = make_sine(220, 1.5)
+    out = []
+    with effect:
+        for i in range(0, len(x), 512):
+            out.append(effect.process(x[i : i + 512]))
+            time.sleep(512 / SR)
+        assert effect._thread.is_alive()
+    assert effect.failed == 2
+    assert effect.error == "RuntimeError: CUDA out of memory"
+    assert np.abs(np.concatenate(out)[-SR // 4 :]).max() > 0.4  # the voice is back
+
+
+def test_failed_chunk_is_silent_and_keeps_the_latency(monkeypatch):
+    effect = RVCEffect(IdentityConverter())
+    fail_chunks(monkeypatch, effect.converter, {5, 6})
+    x = make_sine(220, 1.0)
+    out = []
+    for i in range(0, len(x) - 511, 512):
+        out.append(effect.process(x[i : i + 512]))
+        effect._convert_ready_chunks()
+    y = np.concatenate(out)[:, 0]
+    assert effect.underruns == 0
+    first = effect.head_start + 5 * effect.converter.chunk
+    last = first + 2 * effect.converter.chunk
+    assert not y[first + effect.converter.cf : last].any()
+    assert np.abs(np.diff(y)).max() < 0.03  # fades out and in: no click
+    late = slice(last + effect.converter.chunk, None)
+    delayed = np.concatenate([np.zeros(effect.latency_samples), highpassed(x)])[: len(y)]
+    np.testing.assert_allclose(y[late], delayed[late], atol=1e-4)
+
+
+def test_offline_mode_raises_errors(monkeypatch):
+    effect = RVCEffect(IdentityConverter(), threaded=False)
+    fail_chunks(monkeypatch, effect.converter, {0})
+    with pytest.raises(RuntimeError, match="out of memory"):
+        effect.process(make_sine(220, 0.2))
+
+
+def test_reset_forgets_the_error(monkeypatch):
+    effect = RVCEffect(IdentityConverter())
+    fail_chunks(monkeypatch, effect.converter, {0})
+    effect.process(make_sine(220, 0.1))
+    effect._convert_ready_chunks()
+    assert effect.error is not None
+    effect.reset()
+    assert effect.error is None and effect.failed == 0

@@ -385,3 +385,41 @@ def test_bench_with_model(tmp_path, monkeypatch):
     assert "Mean per stage (ms): f0 " in result.output
     result = runner.invoke(cli.app, [*args, "--margin-ms", "0"])
     assert result.exit_code == 1 and "SLOW" in result.output
+
+
+def test_run_reports_a_failing_model(tmp_path, monkeypatch):
+    import time
+
+    import numpy as np
+    from conftest import make_harmonic
+    from rvc_fakes import save_fake_model
+
+    from voicechange.rvc.realtime import StreamingConverter
+
+    _fake_rvc(monkeypatch)
+    monkeypatch.setattr(StreamingConverter, "warmup", lambda self, graphs=True: None)
+
+    def out_of_memory(self):
+        raise RuntimeError("CUDA out of memory")
+
+    monkeypatch.setattr(StreamingConverter, "_synthesize", out_of_memory)
+
+    class SpeakingKeys(FakeKeys):
+        """Every poll also plays 100 ms of voice, as the audio callback would."""
+
+        def poll(self):
+            out = FakeEngine.instances[0].effect.process(make_harmonic(150, 0.1))
+            assert not np.any(out)  # silence, never the untransformed voice
+            time.sleep(0.05)
+            return super().poll()
+
+    monkeypatch.setattr(cli, "_key_reader", SpeakingKeys)
+    FakeKeys.script = [None] * 6 + ["q"]
+    model = save_fake_model(tmp_path / "voice.pth")
+    result = runner.invoke(cli.app, ["run", "-i", "1", "-o", "2", "-m", str(model), *FAST_RVC])
+    assert result.exit_code == 0, result.output
+    assert result.output.count("rvc voice is failing (RuntimeError: CUDA out of memory)") == 1
+    assert FakeEngine.instances[0].switches == []  # no automatic passthrough
+    stats = result.output.split("Stopped.")[1]
+    assert "chunks failed" in stats and "CUDA out of memory" in stats
+    assert "GPU was late" not in stats

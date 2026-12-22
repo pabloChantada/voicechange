@@ -124,8 +124,17 @@ def _describe(voice: Voice | None) -> str:
 
 
 def _control_loop(engine, keymap: dict[str, Voice | None], keys, poll_s: float = 0.05) -> None:
-    """Switch voices on key presses until q (or Ctrl+C)."""
+    """Switch voices on key presses until q (or Ctrl+C). Reports a voice that fails, once."""
+    reported = False
     while True:
+        error = getattr(engine.effect, "error", None)
+        if error is not None and not reported:
+            reported = True
+            # No automatic passthrough: it would send the real voice without warning.
+            typer.echo(
+                f"! {engine.effect.voice_name} is failing ({error}). Those parts are silent; "
+                "it keeps retrying. Press 0 for passthrough."
+            )
         key = keys.poll()
         if key is None:
             time.sleep(poll_s)
@@ -140,6 +149,7 @@ def _control_loop(engine, keymap: dict[str, Voice | None], keys, poll_s: float =
             if voice is not None:
                 voice.reset()  # before the swap: the callback is not using it yet
             engine.set_effect(voice)
+            reported = False
             typer.echo(f"-> {_describe(voice)}")
 
 
@@ -255,7 +265,9 @@ def _rvc_stats(rvc) -> str:
         f"RVC: {rvc.chunks} chunks ({rvc.gated} silent), {mean:.1f} ms mean / {worst:.1f} ms max "
         f"per chunk, {rvc.underruns} underruns, {rvc.overflows} overflows."
     )
-    if rvc.underruns or worst > margin:
+    if rvc.failed:
+        text += f" {rvc.failed} chunks failed, last error: {rvc.error}."
+    elif rvc.underruns or worst > margin:
         text += " The GPU was late at times: raise --margin-ms (or --block-ms)."
     return text
 
