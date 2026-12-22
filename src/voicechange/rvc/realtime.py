@@ -157,7 +157,9 @@ class StreamingConverter:
         self.window[: -self.chunk] = self.window[self.chunk :]
         self.window[-self.chunk :] = x
 
-        if np.sqrt(np.mean(x**2)) < self.gate:
+        # Audio from earlier chunks that is still to be played: the end of a word may be there.
+        unplayed = self.window[-self.chunk - self.delay_samples : -self.chunk]
+        if max(np.sqrt(np.mean(x**2)), np.sqrt(np.mean(unplayed**2))) < self.gate:
             # Silence: skip the GPU, let the held-back tail fade out.
             self.gated = True
             return self.silent_chunk()

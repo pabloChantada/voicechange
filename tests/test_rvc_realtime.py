@@ -157,13 +157,44 @@ def test_gate_fades_out_the_held_back_tail():
     # -30 dB: the highpass rings a little after the sine stops, still well below that.
     sc = IdentityConverter(stream=replace(FAST, gate_db=-30))
     x = make_sine(220, 0.5)[:, 0]
-    for i in range(0, 4 * sc.chunk, sc.chunk):
+    x[4 * sc.chunk :] *= 0.02  # -43 dBFS: under the gate, but not zero
+    for i in range(0, 5 * sc.chunk, sc.chunk):
         sc.process_chunk(x[i : i + sc.chunk])
+        assert not sc.gated  # chunk 5 is quiet, but the end of the loud part is still unplayed
     tail = sc.tail.copy()
-    out = sc.process_chunk(np.zeros(sc.chunk, dtype=np.float32))
+    assert np.abs(tail).max() > 0.005
+    out = sc.process_chunk(x[5 * sc.chunk : 6 * sc.chunk])
     assert sc.gated
     np.testing.assert_allclose(out[: sc.cf], tail * sc.fade_out)
     assert not out[sc.cf :].any()
+
+
+@pytest.mark.parametrize("end_ms", range(600, 700, 10))
+@pytest.mark.parametrize("stream", [FAST, StreamParams()], ids=["fast", "default"])
+def test_gate_does_not_cut_the_end_of_speech(stream, end_ms):
+    # A quiet voice (-40 dBFS) that stops at any point of a chunk must sound the same as
+    # without the gate.
+    x = 0.02 * make_sine(220, 1.0) / 0.5 * 0.707
+    end = end_ms * SR // 1000
+    x[end - 960 : end, 0] *= np.linspace(1, 0, 960, dtype=np.float32)
+    x[end:] = 0
+    outs = []
+    for gate_db in (-55.0, -200.0):
+        effect = RVCEffect(IdentityConverter(replace(stream, gate_db=gate_db)), threaded=False)
+        outs.append(process_audio(effect, x)[:, 0])
+    assert np.abs(outs[1][end - 1440 : end - 960]).max() > 0.01  # the ending is there to be cut
+    np.testing.assert_allclose(outs[0], outs[1], atol=0.0018)  # the gate level, -55 dBFS
+
+
+def test_gate_still_mutes_the_pause_after_speech():
+    sc = IdentityConverter(stream=StreamParams())
+    x = 0.03 * make_sine(220, 2.0)[:, 0]  # voice level: a loud tone makes the highpass ring
+    x[len(x) // 2 :] = 0
+    gated = []
+    for i in range(0, len(x), sc.chunk):
+        sc.process_chunk(x[i : i + sc.chunk])
+        gated.append(sc.gated)
+    assert gated == [False] * 11 + [True] * 9  # one chunk later than the speech, no more
 
 
 def test_warmup_leaves_a_clean_state(vc):
