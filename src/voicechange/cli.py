@@ -1,4 +1,4 @@
-"""Command-line interface: `voicechange devices | run | ui | latency | process | bench | rvc`."""
+"""Command line: `voicechange devices | run | ui | latency | process | dataset | bench | rvc`."""
 
 from __future__ import annotations
 
@@ -561,6 +561,73 @@ def process(
         f"Wrote {output_file} ({len(out) / SAMPLERATE:.2f} s, preset {voice.voice_name}, "
         f"peak {float(abs(out).max(initial=0)):.2f})."
     )
+
+
+@app.command()
+def dataset(
+    input_dir: Annotated[Path, typer.Argument(help="Folder with audio you already have.")],
+    output_dir: Annotated[Path, typer.Argument(help="New folder for the clips.")],
+    min_s: Annotated[float, typer.Option(help="Shortest clip (s).")] = 3.0,
+    max_s: Annotated[float, typer.Option(help="Longest clip (s).")] = 10.0,
+    silence_db: Annotated[
+        float, typer.Option(help="Silence: this many dB below the loud parts of the file.")
+    ] = 30.0,
+    max_background_db: Annotated[
+        float,
+        typer.Option(help="Reject if the quiet moments are above this (dB vs loud parts)."),
+    ] = -22.0,
+    max_steady: Annotated[
+        float, typer.Option(help="Reject as music if tones stay still longer than this (0-1).")
+    ] = 0.28,
+    min_voiced: Annotated[
+        float, typer.Option(help="Reject as no voice below this share of pitched sound (0-1).")
+    ] = 0.25,
+    join_files: Annotated[
+        bool, typer.Option(help="Join short lines of the same folder into one clip.")
+    ] = True,
+    overwrite: Annotated[
+        bool, typer.Option("--overwrite", help="Replace the clips of an earlier run.")
+    ] = False,
+) -> None:
+    """Prepare clips to train an RVC voice. Never changes the input; check the result by ear."""
+    from voicechange.dataset import DatasetError, DatasetParams, build_dataset
+
+    try:
+        params = DatasetParams(
+            min_s=min_s,
+            max_s=max_s,
+            silence_db=silence_db,
+            max_background_db=max_background_db,
+            max_steady=max_steady,
+            min_voiced=min_voiced,
+        )
+        summary = build_dataset(
+            input_dir, output_dir, params, join_files, overwrite, notify=typer.echo
+        )
+    except (DatasetError, OSError) as exc:
+        _fail(str(exc))
+    typer.echo(_dataset_summary(summary, output_dir))
+    if not summary.kept_clips:
+        _fail("no usable voice was found.")
+
+
+def _dataset_summary(summary, output_dir: Path) -> str:
+    lines = [
+        f"\nRead {summary.files} files ({summary.input_s / 60:.1f} min).",
+        f"Kept: {summary.kept_clips} clips, {summary.kept_s / 60:.1f} min, "
+        f"in {output_dir / 'clips'}",
+    ]
+    for reason, count in sorted(summary.rejected.items()):
+        seconds = summary.rejected_s[reason]
+        lines.append(f"Rejected ({reason}): {count} pieces, {seconds:.0f} s")
+    lines += [f"Not used: {source} {why}" for source, why in summary.problems]
+    if summary.ignored:
+        lines.append(f"Ignored: {summary.ignored} files that are not audio.")
+    lines.append(
+        f"Reasons and times in {output_dir / 'report.csv'}. Detection makes mistakes: listen to "
+        "the clips, and copy back from rejected/ what is good."
+    )
+    return "\n".join(lines)
 
 
 @rvc_app.command("download")
