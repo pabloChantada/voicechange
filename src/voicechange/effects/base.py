@@ -33,7 +33,9 @@ class Effect(ABC):
 
     name: ClassVar[str] = ""
     latency_samples: int = 0
-    error: str | None = None  # last failure while running, for effects that can fail
+    # For effects that can fail while running: failures since the last reset, and the last one.
+    failed: int = 0
+    error: str | None = None
 
     @abstractmethod
     def process(self, block: np.ndarray) -> np.ndarray: ...

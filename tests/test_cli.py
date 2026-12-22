@@ -482,3 +482,31 @@ def test_bench_with_model_needs_one_chunk_of_signal():
     )
     assert result.exit_code == 1
     assert "--seconds must be at least 1" in result.output
+
+
+def test_run_tells_a_permanent_failure_after_a_passing_one(capsys):
+    from session_fakes import FakeEngine as QuietEngine
+    from session_fakes import FakeVoice
+
+    from voicechange.session import FailureWatch, Session
+
+    voice, now = FakeVoice("rvc x"), [0.0]
+    # What happens before each poll: (seconds, error)
+    story = [(0, "OOM"), (1, "OOM"), (30, None), (60, "OOM"), (61, "OOM"), (90, "device lost")]
+
+    class Keys:
+        def poll(self):
+            if not story:
+                return "q"
+            now[0], error = story.pop(0)
+            if error is not None:
+                voice.failed += 1
+                voice.error = error
+            return None
+
+    session = Session(QuietEngine, 1, 2, voice=voice)
+    watch = FailureWatch(clock=lambda: now[0])
+    cli._control_loop(session, {"m": voice}, Keys(), poll_s=0, watch=watch)
+    lines = [line for line in capsys.readouterr().out.splitlines() if "is failing" in line]
+    assert ["OOM" in line for line in lines] == [True, True, False]
+    assert "device lost" in lines[-1]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -174,3 +175,50 @@ class Session:
         if old is not None:
             old.close()
         return True
+
+
+class FailureWatch:
+    """Decides when to tell the user that a voice fails. Call `check` every few milliseconds.
+
+    It tells the first failure, one that comes back after `quiet_s` without any, and a
+    different error; never more often than every `every_s`, but nothing is forgotten.
+    """
+
+    def __init__(
+        self,
+        quiet_s: float = 2.0,
+        every_s: float = 10.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.quiet_s = quiet_s
+        self.every_s = every_s
+        self._clock = clock
+        self._start(None)
+
+    def _start(self, voice: Effect | None) -> None:
+        self._voice = voice
+        self._seen = 0  # failures already looked at
+        self._failed_at: float | None = None
+        self._told_at: float | None = None
+        self._told: str | None = None
+        self._due = False
+
+    @property
+    def failing(self) -> bool:
+        """Whether the voice failed in the last `quiet_s` seconds."""
+        return self._failed_at is not None and self._clock() - self._failed_at < self.quiet_s
+
+    def check(self, voice: Effect | None) -> str | None:
+        """The error to show now, if any."""
+        failed = voice.failed if voice is not None else 0
+        if voice is not self._voice or failed < self._seen:  # another voice, or a reset
+            self._start(voice)
+        if failed > self._seen:
+            if not self.failing or voice.error != self._told:
+                self._due = True
+            self._seen, self._failed_at = failed, self._clock()
+        now = self._clock()
+        if not self._due or (self._told_at is not None and now - self._told_at < self.every_s):
+            return None
+        self._due, self._told_at, self._told = False, now, voice.error
+        return voice.error

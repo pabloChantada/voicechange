@@ -4,7 +4,7 @@ import pytest
 from session_fakes import FakeEngine, FakeVoice
 
 from voicechange import session as session_module
-from voicechange.session import Session, SessionError, list_models, load_rvc
+from voicechange.session import FailureWatch, Session, SessionError, list_models, load_rvc
 
 
 def test_start_and_stop_run_the_voice_worker():
@@ -111,3 +111,74 @@ def test_load_rvc_can_be_cancelled_before_the_warm_up(tmp_path, monkeypatch):
     monkeypatch.setattr(session_module, "load_converter", lambda *a, **k: object())
     with pytest.raises(SessionError, match="cancelled"):
         load_rvc(tmp_path / "x.pth", cancelled=lambda: True)
+
+
+# -- telling the user about a voice that fails -------------------------------------------
+
+
+class Watched:
+    """A FailureWatch with a voice and a clock driven by the test."""
+
+    def __init__(self):
+        self.now = 0.0
+        self.voice = FakeVoice()
+        self.watch = FailureWatch(clock=lambda: self.now)
+
+    def at(self, now, error=None):
+        self.now = now
+        if error is not None:
+            self.voice.failed += 1
+            self.voice.error = error
+        return self.watch.check(self.voice)
+
+
+def test_a_failure_is_told_once_while_it_lasts():
+    w = Watched()
+    assert w.at(0) is None and not w.watch.failing
+    assert w.at(1, "OOM") == "OOM" and w.watch.failing
+    assert [w.at(1 + 0.1 * i, "OOM") for i in range(1, 300)] == [None] * 299
+
+
+def test_a_failure_that_comes_back_is_told_again():
+    w = Watched()
+    assert w.at(0, "OOM") == "OOM"
+    assert w.at(5) is None and not w.watch.failing  # it works again
+    assert w.at(60, "OOM") == "OOM" and w.watch.failing
+
+
+def test_a_different_error_is_told():
+    w = Watched()
+    w.at(0, "OOM")
+    assert w.at(20, "OOM") == "OOM"  # resumed
+    assert w.at(20.1, "device lost") is None  # too soon after the last one...
+    assert w.at(29.9, "device lost") is None
+    assert w.at(30, "device lost") == "device lost"  # ...but not forgotten
+
+
+def test_errors_that_alternate_do_not_flood():
+    w = Watched()
+    told = [w.at(0.1 * i, "AB"[i % 2]) for i in range(600)]  # one minute
+    assert sum(t is not None for t in told) == 6
+
+
+def test_a_late_message_carries_the_newest_error():
+    w = Watched()
+    w.at(0, "OOM")
+    w.at(3, "device lost")
+    assert w.at(12) == "device lost"
+
+
+def test_choosing_a_voice_again_starts_from_zero():
+    w = Watched()
+    w.at(0, "OOM")
+    w.watch.check(None)  # passthrough
+    w.voice.failed, w.voice.error = 0, None  # reset() when it is chosen again
+    assert w.at(1) is None
+    assert w.at(2, "OOM") == "OOM"
+
+
+def test_a_healthy_voice_without_counters_is_fine():
+    from voicechange.presets import load_preset
+
+    watch = FailureWatch()
+    assert watch.check(load_preset("radio")) is None and not watch.failing

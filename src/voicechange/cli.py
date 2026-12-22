@@ -16,7 +16,7 @@ from voicechange.audio.devices import (
     list_devices,
     validate_pair,
 )
-from voicechange.session import Session, SessionError, load_converter, load_rvc
+from voicechange.session import FailureWatch, Session, SessionError, load_converter, load_rvc
 
 if TYPE_CHECKING:
     from voicechange.presets import Voice
@@ -124,14 +124,17 @@ def _describe(voice: Voice | None) -> str:
 
 
 def _control_loop(
-    session: Session, keymap: dict[str, Voice | None], keys, poll_s: float = 0.05
+    session: Session,
+    keymap: dict[str, Voice | None],
+    keys,
+    poll_s: float = 0.05,
+    watch: FailureWatch | None = None,
 ) -> None:
-    """Switch voices on key presses until q (or Ctrl+C). Reports a failing voice once."""
-    reported = False
+    """Switch voices on key presses until q (or Ctrl+C). Tells when the voice fails."""
+    watch = watch or FailureWatch()
     while True:
-        error = session.voice.error if session.voice is not None else None
-        if error is not None and not reported:
-            reported = True
+        error = watch.check(session.voice)
+        if error is not None:
             # No automatic passthrough: it would send the real voice without warning.
             typer.echo(
                 f"! {session.voice.voice_name} is failing ({error}). Those parts are silent; "
@@ -147,7 +150,6 @@ def _control_loop(
         if key in keymap:
             voice = keymap[key]
             if session.select(voice):
-                reported = False
                 typer.echo(f"-> {_describe(voice)}")
 
 
