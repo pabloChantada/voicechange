@@ -209,3 +209,21 @@ def test_peak_follows_the_input_and_falls_slowly():
 
 def test_active_is_false_without_a_stream():
     assert make_engine().active is False
+
+
+def test_stream_is_closed_even_if_stopping_it_fails():
+    # A device unplugged while running can make stop() raise.
+    class Stream:
+        closed = False
+
+        def stop(self):
+            raise RuntimeError("device is gone")
+
+        def close(self):
+            self.closed = True
+
+    engine = make_engine()
+    engine.stream = stream = Stream()
+    with pytest.raises(RuntimeError):
+        engine.__exit__(None, None, None)
+    assert stream.closed and engine.stream is None

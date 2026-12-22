@@ -50,9 +50,11 @@ class AudioEngine:
     def __exit__(self, exc_type, exc_value, traceback):
         # stop() lets pending buffers play out; close() releases the devices
         if self.stream is not None:
-            self.stream.stop()
-            self.stream.close()
-            self.stream = None
+            stream, self.stream = self.stream, None
+            try:
+                stream.stop()
+            finally:
+                stream.close()
 
     def set_effect(self, effect: Effect | None) -> None:
         """Switch effect without stopping the stream.
