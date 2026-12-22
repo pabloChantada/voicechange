@@ -72,3 +72,34 @@ def test_a_function_that_cannot_be_recorded_falls_back():
     assert torch.equal(g(x), x * 3)
     assert not g.active and g.error
     assert torch.equal(g(x), x * 3)  # and it keeps working afterwards
+
+
+def test_nothing_else_uses_the_gpu_while_a_graph_is_recorded(monkeypatch):
+    # PyTorch: with the default capture mode, actions in other threads are errors.
+    import contextlib
+    import threading
+
+    from voicechange.rvc.cudagraph import GPU_LOCK
+
+    free = []
+
+    def try_lock():
+        got = GPU_LOCK.acquire(blocking=False)
+        free.append(got)
+        if got:
+            GPU_LOCK.release()
+
+    def network(x):
+        other = threading.Thread(target=try_lock)
+        other.start()
+        other.join()
+        return x
+
+    monkeypatch.setattr(torch.cuda, "CUDAGraph", object)
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda: None)
+    monkeypatch.setattr(torch.cuda, "graph", lambda graph: contextlib.nullcontext())
+    g = Graphed(network)
+    g._record((torch.zeros(3),), {})
+    assert g.active and free == [False]
+    try_lock()
+    assert free == [False, True]  # and it is released afterwards

@@ -444,3 +444,24 @@ def test_session_stats_add_up_all_activations(monkeypatch):
     assert (total.underruns, total.overflows, total.failed) == (2, 2, 1)
     assert total.chunks == first.chunks + effect.chunks
     assert total.error == "RuntimeError: CUDA out of memory"
+
+
+def test_voice_is_silent_while_another_model_records_its_graphs_and_then_recovers():
+    from voicechange.rvc.cudagraph import GPU_LOCK
+
+    effect = RVCEffect(IdentityConverter())
+    x = make_sine(220, 3.0)
+    out = []
+    with effect:
+        for i in range(0, len(x) - 511, 512):
+            if i == 94 * 512:  # ~1.0 s
+                GPU_LOCK.acquire()
+            if i == 160 * 512:  # ~1.7 s
+                GPU_LOCK.release()
+            out.append(effect.process(x[i : i + 512]))
+            time.sleep(512 / SR)
+    y = np.concatenate(out)[:, 0]
+    paused = y[int(1.4 * SR) : 160 * 512]
+    assert not paused.any()  # silence, not the real voice
+    assert effect.failed == 0
+    assert np.sqrt(np.mean(y[-SR // 2 :] ** 2)) > 0.3

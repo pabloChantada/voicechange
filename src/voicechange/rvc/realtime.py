@@ -32,6 +32,7 @@ from scipy import signal
 from voicechange.audio.ringbuffer import RingBuffer
 from voicechange.effects.base import SAMPLERATE, Effect
 from voicechange.rvc.converter import ConversionParams, VoiceConverter, resample
+from voicechange.rvc.cudagraph import GPU_LOCK
 from voicechange.rvc.features import FEATURE_RATE, HOP
 
 FRAME_S = HOP / FEATURE_RATE  # 10 ms: every length is a whole number of frames
@@ -362,7 +363,8 @@ class RVCEffect(Effect):
             self._in.read_into(self._chunk_in)
             start = time.perf_counter()
             try:
-                out = self.converter.process_chunk(self._chunk_in)
+                with GPU_LOCK:  # while another model records its graphs: silence, then recover
+                    out = self.converter.process_chunk(self._chunk_in)
             except Exception as exc:
                 if not self.threaded:
                     raise
