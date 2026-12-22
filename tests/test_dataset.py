@@ -283,7 +283,7 @@ def refuses(src, out, match=None):
 def relist(out, name, result="kept"):
     """Add a row to the report, as if the command had written `name`."""
     with (out / "report.csv").open("a", encoding="utf-8", newline="") as f:
-        f.write(f"{result},{name},,x.wav,0,1,0,0,0,\r\n")
+        f.write(f"{result},{name},,x.wav,0,1,0,0,0,,1,{'0' * 64}\r\n")
 
 
 def test_overwrite_keeps_unlisted_files_with_names_like_ours(made):
@@ -322,6 +322,70 @@ def test_a_report_that_lists_strange_names_is_refused(made, name):
     src, out = made
     relist(out, f'"{name}"')
     refuses(src, out, "report.csv")
+
+
+def test_a_clip_the_user_edited_is_not_replaced(made):
+    src, out = made
+    clip = out / "clips" / "clip_0002.wav"
+    x, rate = sf.read(clip)
+    sf.write(clip, x[: len(x) // 2], rate)  # trimmed in an editor
+    refuses(src, out, "clip_0002.wav")
+    sf.write(clip, x[::-1], rate)  # the same size
+    refuses(src, out, "clip_0002.wav")
+
+
+def test_a_report_of_an_older_version_is_refused(made):
+    src, out = made
+    with (out / "report.csv").open(encoding="utf-8-sig", newline="") as f:
+        old = [row[:10] for row in csv.reader(f)]
+    with (out / "report.csv").open("w", encoding="utf-8-sig", newline="") as f:
+        csv.writer(f).writerows(old)
+    refuses(src, out, "older version")
+
+
+def test_a_report_created_by_the_user_during_a_first_run_is_kept(dirs):
+    src, out = dirs
+    write(src / "a.wav", phrase(4))
+    with pytest.raises(DatasetError, match="report.csv"):
+        build_dataset(src, out, notify=lambda _: (out / "report.csv").write_bytes(b"mine"))
+    assert (out / "report.csv").read_bytes() == b"mine"
+    assert {p.name for p in out.iterdir()} == {"report.csv"}
+
+
+def interrupt_moves(monkeypatch, *calls):
+    """Ctrl+C right after these moves (1 = the first)."""
+    real, count = output_module.os.rename, [0]
+
+    def rename(a, b):
+        real(a, b)
+        count[0] += 1
+        if count[0] in calls:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(output_module.os, "rename", rename)
+
+
+@pytest.mark.parametrize("call", range(1, 9))
+def test_interrupting_any_move_puts_everything_back(made, monkeypatch, call):
+    src, out = made
+    before = snapshot(out)
+    assert len(before) == 6  # 3 listed files, the report and 2 of the user: 8 moves
+    interrupt_moves(monkeypatch, call)
+    with pytest.raises(KeyboardInterrupt):
+        build_dataset(src, out, overwrite=True)
+    assert snapshot(out) == before
+
+
+def test_a_second_interruption_during_the_undo_loses_nothing(made, monkeypatch):
+    src, out = made
+    before = snapshot(out)
+    interrupt_moves(monkeypatch, 4, 5)
+    with pytest.raises(DatasetError, match="old"):
+        build_dataset(src, out, overwrite=True)
+    (temp,) = out.glob(".dataset-*")
+    saved = {name: digest for name, digest in snapshot(out).items() if "/new/" not in name}
+    assert sorted(saved.values()) == sorted(before.values())
+    assert any((temp / "old").rglob("*.wav"))
 
 
 def test_a_listed_name_that_is_not_a_regular_file_is_refused(made):
@@ -374,16 +438,16 @@ def test_a_new_clip_never_replaces_a_file_of_the_user(made):
 @pytest.mark.parametrize("locked", ["report.csv", "clip_0002.wav", "no_voice_0001.wav"])
 def test_a_file_open_in_another_program_loses_nothing(made, monkeypatch, locked):
     src, out = made
-    real = os.replace
+    real = os.rename
 
-    def replace(a, b):  # as Windows does
+    def rename(a, b):  # as Windows does
         if ".dataset-" not in str(a) and Path(a).name == locked:
             raise PermissionError(13, "in use", str(a))
         if locked == "report.csv" and Path(b).name == locked:
             raise PermissionError(13, "in use", str(b))
         real(a, b)
 
-    monkeypatch.setattr(output_module.os, "replace", replace)
+    monkeypatch.setattr(output_module.os, "rename", rename)
     refuses(src, out, "in use")
 
 

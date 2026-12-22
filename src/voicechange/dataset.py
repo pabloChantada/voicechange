@@ -18,7 +18,15 @@ import soundfile as sf
 from scipy import signal
 
 from voicechange.audio.io import read_blocks, write_wav
-from voicechange.dataset_output import CLIPS, COLUMNS, REJECTED, REPORT, DatasetError, Output
+from voicechange.dataset_output import (
+    CLIPS,
+    COLUMNS,
+    REJECTED,
+    REPORT,
+    DatasetError,
+    Output,
+    fingerprint,
+)
 from voicechange.effects.base import SAMPLERATE
 
 HOP = SAMPLERATE // 100  # 10 ms
@@ -213,6 +221,7 @@ class _Writer:
         self.summary = summary
         self.rows: list[dict] = []
         self.names: list[str] = []  # files written, relative to `out`
+        self._fingerprint = ("", "")
         self._numbers: Counter = Counter()
         self._waiting: list[tuple[Piece, np.ndarray]] = []  # not enough for a clip yet
         self._last: list[tuple[Piece, np.ndarray]] = []  # a clip that may still get a leftover
@@ -263,10 +272,12 @@ class _Writer:
         name = f"{folder}/{prefix}_{self._numbers[prefix]:04d}.wav"
         write_wav(self.out / name, audio)
         self.names.append(name)
+        self._fingerprint = fingerprint(self.out / name)
         return name
 
     def _list(self, result: str, name: str, piece: Piece, reason: str = "") -> None:
         m = piece.measures
+        size, sha256 = self._fingerprint  # of the file just saved
         self.rows.append(
             {
                 "result": result,
@@ -278,6 +289,8 @@ class _Writer:
                 "background_db": f"{m.background_db:.1f}",
                 "steady_tones": f"{m.steady_tones:.2f}",
                 "voiced": f"{m.voiced:.2f}",
+                "size": size,
+                "sha256": sha256,
             }
         )
 

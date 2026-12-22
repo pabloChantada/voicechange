@@ -3,12 +3,14 @@
 A run writes everything in a temporary folder inside the output folder. Only when it has
 finished are the old files moved away and the new ones moved in; if a step fails (a file
 open in Excel or in a player), all goes back. What to remove comes only from the report of
-the earlier run, checked name by name. If anything looks strange, nothing is touched.
+the earlier run, checked name by name and with the content of each file, so a clip that
+was edited is never lost. If anything looks strange, nothing is touched.
 """
 
 from __future__ import annotations
 
 import csv
+import hashlib
 import os
 import re
 import shutil
@@ -20,7 +22,9 @@ CLIPS, REJECTED, REPORT = "clips", "rejected", "report.csv"
 COLUMNS = (
     "result", "clip", "reason", "source", "start_s", "end_s",
     "background_db", "steady_tones", "voiced", "detail",
+    "size", "sha256",
 )  # fmt: skip
+_OLD_COLUMNS = COLUMNS[:-2]
 REASONS = ("music", "no voice", "background", "too short")
 _NAMES = {
     "kept": re.compile(rf"{CLIPS}/clip_[0-9]{{4,}}\.wav"),
@@ -42,6 +46,12 @@ def _is_link(path: Path) -> bool:
     return stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) in _LINK_TAGS
 
 
+def fingerprint(path: Path) -> tuple[str, str]:
+    """Size and SHA-256 of a clip, as written in the report."""
+    data = path.read_bytes()
+    return str(len(data)), hashlib.sha256(data).hexdigest()
+
+
 class Output:
     """Use `new` as the folder to write to, then call `commit`; `discard` in any case."""
 
@@ -49,10 +59,12 @@ class Output:
         self.out = out_dir
         _check_folders(in_dir, out_dir)
         self.old: list[str] = []
+        self._replacing = False  # whether there was an earlier run
         if out_dir.is_dir() and any(out_dir.iterdir()):
             if not overwrite:
                 raise DatasetError(f"{out_dir} is not empty: choose another folder or --overwrite")
             self.old = _made_by_us(out_dir)
+            self._replacing = True
             try:  # now, not after minutes of work
                 with (out_dir / REPORT).open("r+b"):
                     pass
@@ -69,8 +81,11 @@ class Output:
 
     def commit(self, names: list[str]) -> None:
         """Replace the earlier run with `names` and the report, all of them in `new`."""
-        if self.old and _made_by_us(self.out) != self.old:
-            raise DatasetError(f"{self.out} changed during the run: nothing was replaced")
+        if self._replacing:
+            if _made_by_us(self.out) != self.old:
+                raise DatasetError(f"{self.out} changed during the run: nothing was replaced")
+        elif os.path.lexists(self.out / REPORT):
+            raise DatasetError(f"{self.out / REPORT} appeared during the run: it was not replaced")
         for folder in (CLIPS, REJECTED):
             _check_real_folder(self.out, folder)
         for name in names:
@@ -78,36 +93,39 @@ class Output:
                 raise DatasetError(
                     f"{self.out / name} is not from an earlier run: move it to another folder"
                 )
-        moves = [(self.out / name, self._removed / name) for name in self.old]
-        moves += [(self.new / name, self.out / name) for name in names]
-        moves.append((self.new / REPORT, self.out / REPORT))  # last: it replaces the old one
+        old = [*self.old, REPORT] if self._replacing else []
+        moves = [(self.out / name, self._removed / name) for name in old]
+        moves += [(self.new / name, self.out / name) for name in [*names, REPORT]]
         done: list[tuple[Path, Path]] = []
+        self._keep_temp = True  # from here on it can hold the only copy of the old clips
         try:
             for source, target in moves:
                 target.parent.mkdir(parents=True, exist_ok=True)
+                if os.path.lexists(target):
+                    raise FileExistsError(f"{target} appeared during the run")
                 done.append((source, target))
-                os.replace(source, target)
+                os.rename(source, target)  # on Windows it never replaces a file
         except BaseException as exc:
             self._undo(done)
+            self._keep_temp = False
             if isinstance(exc, OSError):
                 raise DatasetError(
                     f"the earlier run could not be replaced: is a file open in another "
                     f"program? Nothing was changed ({exc})"
                 ) from exc
             raise
+        self._keep_temp = False
 
     def _undo(self, done: list[tuple[Path, Path]]) -> None:
-        for source, target in reversed(done):
-            if os.path.lexists(source):  # this move did not happen
-                continue
-            try:
-                os.replace(target, source)
-            except OSError as exc:
-                self._keep_temp = True
-                raise DatasetError(
-                    f"some files of the earlier run could not be put back ({exc}): "
-                    f"they are in {self._removed}"
-                ) from exc
+        try:
+            for source, target in reversed(done):
+                if not os.path.lexists(source):  # else this move did not happen
+                    os.rename(target, source)
+        except BaseException as exc:  # also a second Ctrl+C
+            raise DatasetError(
+                f"some files of the earlier run could not be put back "
+                f"({exc or type(exc).__name__}): they are in {self._removed}"
+            ) from exc
 
     def discard(self) -> None:
         """Remove the temporary folder, with what `commit` replaced."""
@@ -152,6 +170,11 @@ def _made_by_us(out_dir: Path) -> list[str]:
             rows = list(csv.reader(f, strict=True))
     except (OSError, UnicodeError, csv.Error) as exc:
         raise unknown from exc
+    if rows and tuple(rows[0]) == _OLD_COLUMNS:
+        raise DatasetError(
+            f"{report} is from an older version, which did not record the content of the "
+            "clips: choose another folder"
+        )
     if not rows or tuple(rows[0]) != COLUMNS:
         raise unknown
     names = []
@@ -168,5 +191,14 @@ def _made_by_us(out_dir: Path) -> list[str]:
             continue  # listed twice, or moved by the user
         if _is_link(path) or not stat.S_ISREG(os.lstat(path).st_mode):
             raise DatasetError(f"{path} is not a normal file: nothing was touched")
+        try:
+            same = fingerprint(path) == tuple(row[-2:])
+        except OSError as exc:
+            raise DatasetError(f"{path} cannot be read ({exc}): nothing was touched") from exc
+        if not same:
+            raise DatasetError(
+                f"{path} was changed after the earlier run: move it to another folder to keep it, "
+                "or choose another output folder"
+            )
         names.append(name)
     return names

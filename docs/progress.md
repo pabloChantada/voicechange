@@ -5,16 +5,34 @@
 
 ## Estado (2026-12-22)
 
-Trabajo actual: cerrar M3 (RVC en tiempo real). El código está y los errores de la auditoría están corregidos; falta validarlo en el PC de Chantada. M4 (ventana, `voicechange ui`) está implementado en la rama de trabajo; el ADR 0006 sigue como propuesta hasta que Chantada lo confirme.
+**Etapa en la nube terminada.** Todo lo que se puede hacer sin GPU, micro, Windows ni audio real está hecho y probado con señales sintéticas. Lo siguiente depende de Chantada.
 
-| Hito | Qué es | Estado |
+| Hito | Qué es | Hecho | Revisado por otro agente | Falta |
+|---|---|---|---|---|
+| V1 | Auditar M3 | 6 errores confirmados | — | Nada |
+| V2 | Corregir esos errores | 6 de 6 | Sí | Prueba en Windows |
+| V3 | Latencia de ~374 a < 300 ms | Solo el plan | — | Medir en Windows |
+| V4 | Cierre de M3 en la RTX 3060 | — | — | Todo: prueba y escucha |
+| M4 | Ventana `voicechange ui` | Código, sin dependencias nuevas | Sí: lista para la prueba | Confirmar el ADR 0006 y probar en Windows |
+| M5 | Modelos de personaje | `voicechange dataset`, README y ADR 0007 | Sí, hasta `3366a00` («se puede fusionar»); los tres arreglos de después, no | Confirmar el ADR 0007, audio real y entrenar un modelo |
+
+Las casillas de M3, M4 y M5 en `SPEC.md` siguen abiertas hasta que Chantada lo pruebe.
+
+### Qué tiene que hacer Chantada en Windows
+
+1. Probar la ventana: lista «Qué probar de M4 en Windows».
+2. Medir la latencia y escuchar: pasos del «Plan de latencia (V3)».
+3. Leer la política de Riot, pasar `voicechange dataset` por la carpeta de un personaje y escuchar `clips/` y `rejected/`.
+4. Entrenar en Applio (README) y decidir si el personaje se reconoce.
+
+### Decisiones abiertas
+
+| Decisión | Ahora mismo | Dónde |
 |---|---|---|
-| V1 | Auditar M3 y buscar errores | Hecho (2026-12-22): 6 errores confirmados |
-| V2 | Corregir los errores confirmados, con tests | Código hecho (2026-12-22): 6 de 6 corregidos; pendiente de la prueba de Chantada |
-| V3 | Bajar la latencia de ~374 ms a < 300 ms | Plan hecho; falta medir en Windows |
-| V4 | Prueba en la RTX 3060, escucha y cierre de M3 | Pendiente |
-| M4 | Interfaz | Código hecho (2026-12-22), sin dependencias nuevas; pendiente de confirmar el ADR 0006 y de probar en Windows |
-| M5 | Modelos de personaje | `voicechange dataset`, README y ADR 0007 (propuesta) hechos (2026-12-22); falta confirmar el ADR, probar con audio real y entrenar un modelo |
+| Con el efecto apagado o la tecla suelta, ¿sale tu voz real o silencio? | Tu voz real | ADR 0006, pregunta 2 |
+| Ventana: ¿basta la sencilla (Tkinter)? ¿Modo de la tecla y gasto de GPU en espera? | Sencilla; pulsar para cambiar; el modelo sigue en marcha | ADR 0006, preguntas 1, 3 y 4 |
+| De dónde sale el audio y cuál es el primer personaje | Propuesta: archivos de tu propio juego; personaje sin elegir | ADR 0007, preguntas 1 y 2 |
+| Fusionar la rama en `main` | Sin fusionar | Lo decide Chantada |
 
 ## Cambios implementados
 
@@ -45,8 +63,9 @@ Una fila por cambio, al cerrar cada hito. En «Tests» va el resultado real, tam
 | 2026-12-22 | M5 | `voicechange dataset` | Preparar los clips a mano | Quita silencios, hace clips de 3–10 s y aparta lo que parece música, ruido o sin voz, con el motivo. No toca los originales | 45 nuevos, pasan; detección medida abajo | Pasarlo a una carpeta de un personaje y escuchar `clips/` y `rejected/` | 94a2cf9 |
 | 2026-12-22 | M5 (revisión) | `dataset --overwrite` solo borra lo que hizo él | Podía borrar archivos tuyos con nombre parecido, y hasta los originales si `clips/` era un enlace; con `report.csv` abierto en Excel se perdían los clips | Solo lo que lista su informe; ante la duda se para sin tocar nada. Escribe lo nuevo antes de quitar lo viejo | 29 nuevos y 1 cambiado, pasan (Windows simulado) | Repetir con `--overwrite` y `report.csv` abierto en Excel: avisa y no se pierde nada | 546c602 |
 | 2026-12-22 | M5 (revisión) | `dataset` con archivos largos y nombres raros | 1239 MB con 11 min en estéreo; un nombre japonés paraba el programa al redirigir la salida | 171 MB y el mismo resultado, byte a byte; el nombre sale con `?` | 18 nuevos, pasan | Nada especial | 9091c30 |
+| 2026-12-22 | M5 (revisión) | `dataset --overwrite` no pierde clips editados | Borraba un clip recortado a mano; un segundo Ctrl+C podía borrar clips; reemplazaba un `report.csv` tuyo creado durante la primera pasada | El informe guarda tamaño y SHA-256: si no coinciden, se para y dice qué archivo es. La carpeta temporal se queda hasta terminar de deshacer | 12 nuevos y 3 cambiados, pasan | Recortar un clip y repetir con `--overwrite`: se para | «fix: keep edited clips…» |
 
-Resultados completos (nube, sin GPU ni micro, `-m "not audio_device and not gpu"`): antes de V2, 364 pasan, 7 saltados y 7 excluidos; después de V2, 412 pasan, 7 saltados y 7 excluidos. Con la revisión de V2 y M4, 521 pasan, 8 saltados (el nuevo es la ventana, que se prueba aparte) y 7 excluidos. Con la revisión de M4, 543 pasan, 8 saltados y 7 excluidos; los 10 de la ventana pasan aparte, en una pantalla virtual. Con el margen y M5, 589 pasan, 8 saltados y 7 excluidos. Con la revisión de M5, 636 pasan, 8 saltados y 7 excluidos. Ruff sin avisos.
+Resultados completos (nube, sin GPU ni micro, `-m "not audio_device and not gpu"`): antes de V2, 364 pasan, 7 saltados y 7 excluidos; después de V2, 412 pasan, 7 saltados y 7 excluidos. Con la revisión de V2 y M4, 521 pasan, 8 saltados (el nuevo es la ventana, que se prueba aparte) y 7 excluidos. Con la revisión de M4, 543 pasan, 8 saltados y 7 excluidos; los 10 de la ventana pasan aparte, en una pantalla virtual. Con el margen y M5, 589 pasan, 8 saltados y 7 excluidos. Con la revisión de M5, 636 pasan, 8 saltados y 7 excluidos. Al cerrar la etapa, 648 pasan, 8 saltados y 7 excluidos. Ruff sin avisos.
 
 Pendiente de la prueba de Chantada: nada de esto se ha probado con un modelo RVC real, GPU, micro, VB-Cable ni en Windows. Los números salen de un conversor «identidad» y de señales sintéticas. No hay archivos de escucha porque en la nube no están los pesos de RVC: se generan con los pasos 5 y 6 del plan de latencia.
 

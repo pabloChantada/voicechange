@@ -66,7 +66,9 @@ It removes silences, makes clips of 3-10 s and rejects what seems to have music,
 
 - `clips/`: for training.
 - `rejected/`: what was left out, named by reason. Copy what is good to `clips/`.
-- `report.csv`: where each piece comes from and why it was rejected.
+- `report.csv`: where each piece comes from and why it was rejected. Do not edit it.
+
+To repeat with other limits, add `--overwrite`. It only removes what the earlier run made: if you edited a clip, it stops and tells you which one, so that you can move it to another folder.
 
 **Listen to `clips/` before training.** The detection makes mistakes: in our synthetic tests it caught nearly all music and noise only when the voice was at most 10 dB louder, and **never** caught a short effect over the voice ([ADR 0007](docs/decisions/0007-training-audio.md) has the numbers). Limits can be changed (`--help`): for example, `--max-steady 0.4` if a low voice is rejected as music.
 

@@ -47,7 +47,7 @@ The quality rows are what is expected, not something measured here.
 
 It never changes the input. It refuses an output folder that is not empty. It adds no dependencies.
 
-`--overwrite` removes only the files listed in the `report.csv` of an earlier run. If that report was edited or lists strange names, or if `clips/` or `rejected/` is a link or a Windows junction, it stops and touches nothing. The new run is written completely in a temporary folder (`.dataset-...`) before the old one is replaced; if a file is open in another program, everything goes back. After a power cut that folder can stay: if it happens during the replacement, the old clips are inside, in `old/`.
+`--overwrite` removes only the files listed in the `report.csv` of an earlier run, and only if their content is still the one recorded there (size and SHA-256): a clip trimmed in an editor stops it. If that report was edited or lists strange names, or if `clips/` or `rejected/` is a link or a Windows junction, it stops and touches nothing. The new run is written completely in a temporary folder (`.dataset-...`) before the old one is replaced; if a file is open in another program, everything goes back. After a power cut, or a second Ctrl+C while files go back, that folder can stay: if it happens during the replacement, the old clips are inside, in `old/`.
 
 ## Measured detection
 
@@ -85,7 +85,7 @@ How far to trust this:
 
 - The command saves time, but does not replace listening. It says so when it ends.
 - For low voices, try `--max-steady 0.4` if good clips appear in `rejected/` as `music`.
-- With `--overwrite`, a clip of an earlier run that was edited in place is replaced: it is still in the report. Save edits with another name.
+- After editing a clip, `--overwrite` refuses that folder and names the file: move the clip to another folder, or use a new output folder. Reports without size and SHA-256 (first versions) are refused too.
 - Saving `report.csv` from Excel can change its format, and then `--overwrite` refuses that folder: use a new one.
 - Files are read in blocks, twice: 11 minutes of 44.1 kHz stereo went from 1239 MB of memory to 171 MB, with identical output.
 - A file with less than about 5 % of sound is reported as "is silent": cut it by hand first.
