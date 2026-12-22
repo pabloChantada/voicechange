@@ -5,7 +5,7 @@
 
 ## Estado (2026-12-22)
 
-Trabajo actual: cerrar M3 (RVC en tiempo real). El código está y los errores de la auditoría están corregidos; falta validarlo en el PC de Chantada. Para M4 hay una propuesta en `docs/decisions/0006-ui.md`, sin implementar.
+Trabajo actual: cerrar M3 (RVC en tiempo real). El código está y los errores de la auditoría están corregidos; falta validarlo en el PC de Chantada. M4 (ventana, `voicechange ui`) está implementado en la rama de trabajo; el ADR 0006 sigue como propuesta hasta que Chantada lo confirme.
 
 | Hito | Qué es | Estado |
 |---|---|---|
@@ -13,7 +13,7 @@ Trabajo actual: cerrar M3 (RVC en tiempo real). El código está y los errores d
 | V2 | Corregir los errores confirmados, con tests | Código hecho (2026-12-22): 6 de 6 corregidos; pendiente de la prueba de Chantada |
 | V3 | Bajar la latencia de ~374 ms a < 300 ms | Plan hecho; falta medir en Windows |
 | V4 | Prueba en la RTX 3060, escucha y cierre de M3 | Pendiente |
-| M4 | Interfaz | Propuesta escrita (ADR 0006); falta que Chantada la apruebe |
+| M4 | Interfaz | Código hecho (2026-12-22), sin dependencias nuevas; pendiente de confirmar el ADR 0006 y de probar en Windows |
 
 ## Cambios implementados
 
@@ -30,10 +30,24 @@ Una fila por cambio, al cerrar cada hito. En «Tests» va el resultado real, tam
 | 2026-12-22 | V2 (revisión) | La puerta mira los 10 ms más fuertes de lo que falta por sonar | Con un tono de −50 dBFS se perdían hasta 15 ms del final (63 y 159 ms con `--lookahead-ms` 200 y 500) | 0 ms perdidos en las 51 posiciones probadas de cada caso; las pausas de `voice.wav` siguen silenciadas | 16 nuevos, pasan | Lo mismo que arriba: finales de frase y ruido tras hablar | 458942e |
 | 2026-12-22 | V2 (revisión) | Un fallo de la voz se vuelve a avisar | Solo se avisaba el primero: uno permanente posterior no se veía hasta salir | Avisa si vuelve tras 2 s sin fallos o si cambia el error, como mucho cada 10 s | 8 nuevos, pasan | Nada especial | ca4f5cc |
 | 2026-12-22 | V2 (revisión) | El test de `bench --model` ya no depende de la carga del PC | Fallaba con la CPU ocupada | Reloj simulado; comprueba OK (21 ms) y SLOW (20 ms) | 1 cambiado, pasa | Nada | a21649c |
+| 2026-12-22 | M4 | `Session`: `run` y la ventana comparten la carga y el cambio de voz | Todo dentro de `cli.py` | `session.py`; `run` se comporta igual | 11 nuevos, pasan; los de `run` pasan sin cambios | `run` como siempre | 97da929 |
+| 2026-12-22 | M4 | Tecla global y ajustes guardados | No existían | Solo lee la tecla (sin hooks); ajustes en JSON, a prueba de archivos dañados | 24 nuevos, pasan (teclado simulado) | La tecla con el juego delante; ver si el anti-cheat protesta. Se puede dejar en «(none)» | 73e5ae3 |
+| 2026-12-22 | M4 | Motor: apagar el efecto sin parar la voz, y nivel de entrada | `0` quitaba la voz | La voz sigue lista: al encender no hay silencio | 4 nuevos, pasan | Encender y apagar hablando | 87244f2, 6a7efb1 |
+| 2026-12-22 | M4 | Ventana `voicechange ui` | Solo consola | Voz, tono, medidor, encendido, tecla y dispositivos recordados | 46 nuevos sin pantalla, pasan; 8 con la ventana real en una pantalla virtual de Linux, pasan (aparte: sin pantalla se saltan) | La lista de abajo | ddf4898 |
 
-Resultados completos (nube, sin GPU ni micro, `-m "not audio_device and not gpu"`): antes de V2, 364 pasan, 7 saltados y 7 excluidos; después, 412 pasan, 7 saltados y 7 excluidos. Ruff sin avisos.
+Resultados completos (nube, sin GPU ni micro, `-m "not audio_device and not gpu"`): antes de V2, 364 pasan, 7 saltados y 7 excluidos; después de V2, 412 pasan, 7 saltados y 7 excluidos. Con la revisión de V2 y M4, 521 pasan, 8 saltados (el nuevo es la ventana, que se prueba aparte) y 7 excluidos. Ruff sin avisos.
 
-Pendiente de la prueba de Chantada: nada de esto se ha probado con un modelo RVC real, GPU, micro ni VB-Cable. Los números salen de un conversor «identidad» y de señales sintéticas. No hay archivos de escucha porque en la nube no están los pesos de RVC: se generan con los pasos 5 y 6 del plan de latencia.
+Pendiente de la prueba de Chantada: nada de esto se ha probado con un modelo RVC real, GPU, micro, VB-Cable ni en Windows. Los números salen de un conversor «identidad» y de señales sintéticas. No hay archivos de escucha porque en la nube no están los pesos de RVC: se generan con los pasos 5 y 6 del plan de latencia.
+
+### Qué probar de M4 en Windows
+
+1. `uv run voicechange ui`: se abre y se ve bien (texto, tamaño, colores).
+2. Elegir micro, `CABLE Input` y un preset, y pulsar «Start audio»: se oye en Discord y se mueve el medidor.
+3. Apagar y encender el efecto: el rojo coincide con que se oye tu voz real.
+4. Elegir un modelo con el audio en marcha: la ventana no se bloquea y la voz anterior sigue hasta que carga.
+5. Cerrar y volver a abrir: recuerda todo. Cerrar también mientras carga un modelo.
+6. Tecla global en los dos modos, primero fuera del juego y luego dentro.
+7. Desconectar un dispositivo con el audio en marcha: tiene que pararse y avisar.
 
 ## Plan de latencia (V3)
 
@@ -65,5 +79,6 @@ Pruebas en Windows (`IN` = CABLE Output, `OUT` = CABLE Input):
 - Los tiempos de GPU del ADR 0005 con CUDA graphs se midieron en WSL: hay que repetirlos en Windows.
 - No bajar el lookahead de 50 ms: con 20–30 ms se pierde toda la mejora de calidad (ADR 0005).
 - Un error de la GPU se avisa, pero nunca se pasa solo a la voz real: la oirían los demás sin que Chantada lo sepa (V2).
-- Al volver a activar RVC hay ~250 ms de silencio; importa para el push-to-talk de M4 (ADR 0006).
+- En `run`, al volver a activar RVC hay ~250 ms de silencio. En la ventana no: el modelo sigue en marcha con el efecto apagado, y gasta GPU mientras hablas (ADR 0006).
+- El Python 3.11 que instala `uv` trae Tkinter; el del sistema en la nube no. La ventana se prueba con ese Python y `xvfb-run`.
 - En la nube no hay GPU ni micro, y la red bloqueó `download-r2.pytorch.org` (2026-12-22).
