@@ -25,3 +25,14 @@ def test_rtf_and_verdict():
     assert fast.ok and not slow.ok
     table = format_results([fast, slow])
     assert "OK" in table and "SLOW" in table
+
+
+def test_bench_rvc_needs_at_least_one_chunk():
+    from test_rvc_realtime import IdentityConverter
+
+    from voicechange.bench import bench_rvc
+
+    sc = IdentityConverter()
+    with pytest.raises(ValueError, match="shorter than one chunk"):
+        bench_rvc(sc, synthetic_voice(1.0)[: sc.chunk - 1])
+    assert bench_rvc(sc, synthetic_voice(1.0)[: sc.chunk]).max_ms > 0

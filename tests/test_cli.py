@@ -446,3 +446,12 @@ def test_run_stats_cover_every_activation(tmp_path, monkeypatch):
     assert result.exit_code == 0, result.output
     assert "1 underruns, 1 overflows" in result.output
     assert "GPU was late" in result.output
+
+
+def test_bench_with_model_needs_one_chunk_of_signal():
+    # Checked before loading the model, which does not even exist here.
+    result = runner.invoke(
+        cli.app, ["bench", "-m", "x.pth", "--seconds", "0.5", "--block-ms", "1000"]
+    )
+    assert result.exit_code == 1
+    assert "--seconds must be at least 1" in result.output

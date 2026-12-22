@@ -347,6 +347,8 @@ def bench(
 
         # Gate off: the synthetic voice is loud anyway, but time every chunk regardless.
         stream = _stream_params(block_ms, crossfade_ms, extra_ms, lookahead_ms, margin_ms, -200.0)
+        if len(audio) < stream.chunk:
+            _fail(f"--seconds must be at least {stream.block_s:g}, the length of one chunk")
         sc = StreamingConverter(_load_converter(model, index, device), stream=stream)
         typer.echo(_torch_device_info(sc.vc.device))
         sc.warmup(graphs=cuda_graphs)
