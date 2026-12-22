@@ -1,7 +1,8 @@
-"""Command line: `voicechange devices | run | ui | latency | process | dataset | bench | rvc`."""
+"""Command line: `voicechange devices | run | ui | latency | process | dataset | train | ...`."""
 
 from __future__ import annotations
 
+import signal
 import sys
 import time
 from pathlib import Path
@@ -632,6 +633,125 @@ def _dataset_summary(summary, output_dir: Path) -> str:
         "the clips, and copy back from rejected/ what is good."
     )
     return "\n".join(lines)
+
+
+@app.command()
+def train(
+    clips_dir: Annotated[Path, typer.Argument(help="Folder with the clips of one voice.")],
+    name: Annotated[str, typer.Option("--name", "-n", help="Name of the new model.")],
+    epochs: Annotated[
+        int | None, typer.Option(help="Passes over all the clips, in total. [default: 200]")
+    ] = None,
+    batch_size: Annotated[
+        int | None, typer.Option(help="Clips per step: less uses less GPU memory. [default: 4]")
+    ] = None,
+    save_every: Annotated[
+        int | None, typer.Option(help="Save, and write a sample, every N epochs. [default: 10]")
+    ] = None,
+    precision: Annotated[
+        str | None, typer.Option(help="auto, bf16 (faster) or fp32. [default: auto]")
+    ] = None,
+    low_memory: Annotated[
+        bool | None,
+        typer.Option("--low-memory/--no-low-memory", help="Use less GPU memory, but slower."),
+    ] = None,
+    from_scratch: Annotated[
+        bool, typer.Option("--from-scratch", help="Without the base networks: much worse.")
+    ] = False,
+    resume: Annotated[
+        bool, typer.Option("--resume", help="Go on with a training that was stopped.")
+    ] = False,
+    overwrite: Annotated[
+        bool, typer.Option("--overwrite", help="Start again, replacing the model of that name.")
+    ] = False,
+    device: Annotated[str, typer.Option(help="auto, cuda or cpu.")] = "auto",
+) -> None:
+    """Train an RVC voice into models/NAME.pth. Ctrl+C stops and saves; --resume goes on."""
+    from voicechange.rvc.training.config import Settings, Stopped, TrainingError
+    from voicechange.rvc.training.run import Hooks
+    from voicechange.rvc.training.run import train as train_voice
+
+    settings = Settings(
+        clips_dir=clips_dir,
+        name=name,
+        epochs=epochs,
+        batch_size=batch_size,
+        save_every=save_every,
+        precision=precision,
+        low_memory=low_memory,
+        from_scratch=from_scratch,
+        resume=resume,
+        overwrite=overwrite,
+        device=device,
+    )
+    line = _StatusLine()
+    stop = [False]
+
+    def on_ctrl_c(signum, frame) -> None:
+        if stop[0]:
+            raise KeyboardInterrupt
+        stop[0] = True
+
+    earlier = signal.signal(signal.SIGINT, on_ctrl_c)
+    try:
+        result = train_voice(
+            settings,
+            Hooks(
+                notify=line.message,
+                progress=lambda p: line.show(_training_progress(p), keep=p.epoch_done),
+                analyzed=lambda done, total: line.show(f"  {done}/{total}", keep=done == total),
+                should_stop=lambda: stop[0],
+            ),
+        )
+    except Stopped:
+        line.message("Stopped before the first step: there was nothing to save.")
+        raise typer.Exit(code=1) from None
+    except KeyboardInterrupt:
+        line.message("Stopped at once. What was saved before is intact: use --resume to go on.")
+        raise typer.Exit(code=1) from None
+    except TrainingError as exc:
+        line.close()
+        _fail(str(exc))
+    finally:
+        signal.signal(signal.SIGINT, earlier)
+    state = "Done" if result.finished else "Stopped"
+    line.message(
+        f"{state}: {result.epochs} complete epochs. Model: {result.model}, index: {result.index}"
+    )
+    line.message(f"Listen to the samples in {result.samples}.")
+    if not result.finished:
+        line.message("To go on, repeat the command with --resume.")
+
+
+class _StatusLine:
+    """One line that is rewritten; when the output is a file, only the lines to keep."""
+
+    def __init__(self) -> None:
+        self._live = sys.stdout.isatty()
+        self._width = 0
+
+    def show(self, text: str, keep: bool = False) -> None:
+        if self._live:
+            print("\r" + text.ljust(self._width), end="\n" if keep else "", flush=True)
+            self._width = 0 if keep else len(text)
+        elif keep:
+            print(text, flush=True)
+
+    def close(self) -> None:
+        if self._width:
+            print(flush=True)
+            self._width = 0
+
+    def message(self, text: str) -> None:
+        self.close()
+        print(text, flush=True)
+
+
+def _training_progress(p) -> str:
+    minutes = round(p.remaining_s / 60)
+    left = f"{minutes // 60} h {minutes % 60:02} min" if minutes >= 60 else f"{minutes} min"
+    shown = " ".join(f"{k} {p.losses[k]:.2f}" for k in ("total", "mel", "kl", "disc"))
+    return f"Epoch {p.epoch}/{p.epochs}, step {p.batch}/{p.batches} | {shown} | {left} left"
 
 
 @rvc_app.command("download")
