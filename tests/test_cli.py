@@ -373,17 +373,28 @@ def test_process_with_model_in_stream_mode(tmp_path, monkeypatch):
 
 
 def test_bench_with_model(tmp_path, monkeypatch):
+    from itertools import count
+    from types import SimpleNamespace
+
     from rvc_fakes import save_fake_model
 
+    from voicechange import bench
+
     _fake_rvc(monkeypatch)
+    # Each reading of the clock is 10 ms after the last one, so every chunk takes 10 ms
+    # however busy the machine is. The verdict needs 10 + 10.7 (callback block) <= margin.
+    ticks = count()
+    clock = SimpleNamespace(perf_counter=lambda: 0.010 * next(ticks))
+    monkeypatch.setattr(bench, "time", clock)
     model = save_fake_model(tmp_path / "voice.pth")
     args = ["bench", "-m", str(model), "--seconds", "1", *FAST_RVC]
-    result = runner.invoke(cli.app, [*args, "--margin-ms", "5000"])
+    result = runner.invoke(cli.app, [*args, "--margin-ms", "21"])
     assert result.exit_code == 0, result.output
-    assert "Chunk 60 ms" in result.output and "OK" in result.output
+    assert "Chunk 60 ms: 10.0 ms mean, 10.0 p99, 10.0 max (RTF 0.17)" in result.output
+    assert "OK" in result.output and "SLOW" not in result.output
     assert "Device: cpu (CPU), torch" in result.output
     assert "Mean per stage (ms): f0 " in result.output
-    result = runner.invoke(cli.app, [*args, "--margin-ms", "0"])
+    result = runner.invoke(cli.app, [*args, "--margin-ms", "20"])
     assert result.exit_code == 1 and "SLOW" in result.output
 
 
