@@ -9,6 +9,7 @@ from voicechange.session import (
     FailureWatch,
     Session,
     SessionError,
+    find_index,
     list_models,
     load_rvc,
 )
@@ -101,6 +102,25 @@ def test_the_audio_stops_before_waiting_for_the_voice():
     assert not session.engine.active and "close" not in voice.log
     session.close_voice()
     assert voice.log[-1] == "close"
+
+
+def test_list_models_leaves_out_the_files_of_training(tmp_path):
+    for name in ("ahri.pth", "training/ahri/ahri_e0010.pth", "pretrained_v2/f0G48k.pth"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).touch()
+    assert list_models(tmp_path) == ["ahri.pth"]
+
+
+def test_find_index_prefers_the_one_with_the_name_of_the_model(tmp_path):
+    for name in ("ahri.pth", "ahri.index", "lux.pth", "lux.index", "other.pth"):
+        (tmp_path / name).touch()
+    assert find_index(tmp_path / "lux.pth") == tmp_path / "lux.index"
+    assert find_index(tmp_path / "other.pth") is None  # two candidates: none is taken
+
+
+def test_find_index_takes_the_only_one(tmp_path):
+    (tmp_path / "added_IVF.index").touch()
+    assert find_index(tmp_path / "ahri.pth") == tmp_path / "added_IVF.index"
 
 
 def test_list_models(tmp_path):

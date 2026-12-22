@@ -32,13 +32,21 @@ def _silent(message: str) -> None:
 # -- RVC models ------------------------------------------------------------------------
 
 
+# Folders of `voicechange train` in models/: their .pth are not voices to choose.
+NOT_VOICES = ("training", "pretrained_v2")
+
+
 def list_models(directory: Path) -> list[str]:
     """RVC models in `directory`, as paths inside it with `/`."""
-    return sorted(p.relative_to(directory).as_posix() for p in directory.rglob("*.pth"))
+    found = (p.relative_to(directory) for p in directory.rglob("*.pth"))
+    return sorted(p.as_posix() for p in found if p.parts[0] not in NOT_VOICES)
 
 
 def find_index(model_path: Path) -> Path | None:
-    """Applio writes the .index next to the .pth: use it if there is exactly one."""
+    """The .index next to the .pth: the one with its name, or else the only one."""
+    same_name = model_path.with_suffix(".index")
+    if same_name.is_file():
+        return same_name
     candidates = sorted(model_path.parent.glob("*.index"))
     return candidates[0] if len(candidates) == 1 else None
 
