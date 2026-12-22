@@ -306,6 +306,11 @@ def latency(
         f"Stream reports in {rep_in:.1f} + out {rep_out:.1f} = {rep_in + rep_out:.1f} ms; "
         f"the rest is buffering the stream does not report."
     )
+    if result.missed_first:
+        typer.echo(
+            f"Warning: the first {result.missed_first} probe(s) were not found. If they were late, "
+            f"not lost, the real round trip is {1000 * result.longest_median:.0f} ms."
+        )
     if len(ms) < result.probes:
         typer.echo("Some probes were lost: raise the volume or use a digital loop (VB-Cable).")
 

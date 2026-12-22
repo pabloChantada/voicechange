@@ -109,3 +109,44 @@ def test_cli_rejects_bad_devices(fake_loop):
     result = runner.invoke(cli.app, ["latency", "-i", "2", "-o", "1"])
     assert result.exit_code == 1
     assert fake_loop == []
+
+
+@pytest.mark.parametrize(
+    ("delay_ms", "missed"), [(120, 0), (590, 0), (650, 1), (750, 1), (1300, 2)]
+)
+def test_delay_longer_than_the_spacing_is_flagged(monkeypatch, delay_ms, missed):
+    # Beyond SPACING_S each probe is taken for the next one: 650 ms looks like 50.
+    def record(i, o, playback, sr, blocksize):
+        return loop_back(playback, delay_ms * SR // 1000, noise=1e-4), (0.01, 0.02)
+
+    monkeypatch.setattr(latency, "record_roundtrip", record)
+    result = latency.measure(1, 2, SR, 512, repeats=5)
+    assert result.missed_first == missed
+    assert 1000 * result.longest_median == pytest.approx(delay_ms, abs=1)
+
+
+def test_a_lost_last_probe_is_not_flagged(monkeypatch):
+    def record(i, o, playback, sr, blocksize):
+        rec = loop_back(playback, 2_640)
+        rec[-int(0.58 * SR) :] = 0  # cuts the last probe
+        return rec, (0.01, 0.02)
+
+    monkeypatch.setattr(latency, "record_roundtrip", record)
+    result = latency.measure(1, 2, SR, 512, repeats=4)
+    assert len(result.delays) == 3 and result.missed_first == 0
+
+
+def test_cli_warns_when_the_delay_may_be_longer(monkeypatch, fake_loop):
+    monkeypatch.setattr(
+        latency,
+        "record_roundtrip",
+        lambda i, o, p, sr, b: (loop_back(p, 650 * SR // 1000), (0.022, 0.0327)),
+    )
+    result = runner.invoke(cli.app, ["latency", "-i", "1", "-o", "2"])
+    assert result.exit_code == 0, result.output
+    assert "Warning" in result.output and "650 ms" in result.output
+
+
+def test_cli_does_not_warn_normally(fake_loop):
+    result = runner.invoke(cli.app, ["latency", "-i", "1", "-o", "2"])
+    assert "Warning" not in result.output
