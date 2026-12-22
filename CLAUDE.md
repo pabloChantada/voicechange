@@ -2,6 +2,8 @@
 
 Cambiador de voz en tiempo real para Windows (efectos DSP + modelos RVC). La especificación completa, los hitos y los criterios de verificación están en `SPEC.md`: léelo antes de planificar cualquier cambio.
 
+El estado del trabajo y la memoria entre sesiones están en `docs/progress.md` (léelo al empezar, actualízalo al cerrar un hito) y el reparto entre agentes en `docs/orchestration.md`.
+
 ## Entorno
 
 - Windows nativo (no WSL: hace falta acceso directo al micro y baja latencia). Python 3.11 gestionado con `uv`.
