@@ -4,7 +4,14 @@ import pytest
 from session_fakes import FakeEngine, FakeVoice
 
 from voicechange import session as session_module
-from voicechange.session import FailureWatch, Session, SessionError, list_models, load_rvc
+from voicechange.session import (
+    TAIL_MARGIN_S,
+    FailureWatch,
+    Session,
+    SessionError,
+    list_models,
+    load_rvc,
+)
 
 
 def test_start_and_stop_run_the_voice_worker():
@@ -73,10 +80,17 @@ def test_tail_covers_the_input_delay_the_voice_and_two_blocks():
     session = Session(FakeEngine, 1, 2, blocksize=512, voice=voice)
     assert session.tail_s >= 0.1  # also before the stream is open
     with session:
-        assert session.tail_s == pytest.approx(0.1 + 0.010 + 2 * 512 / 48_000)
+        assert session.tail_s == pytest.approx(0.1 + 0.010 + 2 * 512 / 48_000 + TAIL_MARGIN_S)
         engine = session.engine
         del engine.latency  # asked once, at the start: a closing stream cannot break the key
         assert session.tail_s > 0.1
+
+
+def test_tail_covers_devices_slower_than_they_report():
+    # ADR 0005: 124 ms measured for the round trip, 55 reported. All of the difference may
+    # be in the input: what is said when the key is released is that late.
+    with Session(FakeEngine, 1, 2, voice=FakeVoice(latency_samples=0)) as session:
+        assert session.tail_s >= session.device_latency[0] + (0.124 - 0.055)
 
 
 def test_the_audio_stops_before_waiting_for_the_voice():

@@ -16,6 +16,11 @@ if TYPE_CHECKING:
 Notify = Callable[[str], None]
 
 
+# Devices are slower than they report: on Chantada's PC the round trip was 124 ms against 55
+# reported (ADR 0005). It is not known how much of that is the input, so all of it counts.
+TAIL_MARGIN_S = 0.070
+
+
 class SessionError(RuntimeError):
     """A voice cannot be loaded; the message is for the user."""
 
@@ -140,11 +145,13 @@ class Session:
     def tail_s(self) -> float:
         """How long after a push-to-talk key is released its last word is still coming out.
 
-        What is said at that moment has yet to cross the input, the voice and up to two
-        blocks. Too long only means a bit more effect; too short lets the real voice out.
+        What is said at that moment has yet to cross the input (slower than reported:
+        `TAIL_MARGIN_S`), the voice and up to two blocks. Too long only means a bit more
+        effect; too short lets the real voice out.
         """
         added = self.voice.latency_samples if self.voice is not None else 0
-        return self.device_latency[0] + (added + 2 * self.blocksize) / SAMPLERATE
+        blocks = 2 * self.blocksize
+        return self.device_latency[0] + TAIL_MARGIN_S + (added + blocks) / SAMPLERATE
 
     def start(self) -> None:
         if self.voice is not None:
