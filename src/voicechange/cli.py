@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import sys
 import time
 from pathlib import Path
@@ -17,6 +16,7 @@ from voicechange.audio.devices import (
     list_devices,
     validate_pair,
 )
+from voicechange.session import Session, SessionError, load_converter, load_rvc
 
 if TYPE_CHECKING:
     from voicechange.presets import Voice
@@ -123,16 +123,18 @@ def _describe(voice: Voice | None) -> str:
     return f"{voice.voice_name}, +{1000 * voice.latency_samples / SAMPLERATE:.0f} ms"
 
 
-def _control_loop(engine, keymap: dict[str, Voice | None], keys, poll_s: float = 0.05) -> None:
-    """Switch voices on key presses until q (or Ctrl+C). Reports a voice that fails, once."""
+def _control_loop(
+    session: Session, keymap: dict[str, Voice | None], keys, poll_s: float = 0.05
+) -> None:
+    """Switch voices on key presses until q (or Ctrl+C). Reports a failing voice once."""
     reported = False
     while True:
-        error = getattr(engine.effect, "error", None)
+        error = session.voice.error if session.voice is not None else None
         if error is not None and not reported:
             reported = True
             # No automatic passthrough: it would send the real voice without warning.
             typer.echo(
-                f"! {engine.effect.voice_name} is failing ({error}). Those parts are silent; "
+                f"! {session.voice.voice_name} is failing ({error}). Those parts are silent; "
                 "it keeps retrying. Press 0 for passthrough."
             )
         key = keys.poll()
@@ -144,13 +146,9 @@ def _control_loop(engine, keymap: dict[str, Voice | None], keys, poll_s: float =
             return
         if key in keymap:
             voice = keymap[key]
-            if voice is engine.effect:
-                continue  # already active: resetting it here would race with the callback
-            if voice is not None:
-                voice.reset()  # before the swap: the callback is not using it yet
-            engine.set_effect(voice)
-            reported = False
-            typer.echo(f"-> {_describe(voice)}")
+            if session.select(voice):
+                reported = False
+                typer.echo(f"-> {_describe(voice)}")
 
 
 @app.command()
@@ -203,26 +201,18 @@ def run(
 
         stream = _stream_params(block_ms, crossfade_ms, extra_ms, lookahead_ms, margin_ms, gate_db)
         params = ConversionParams(pitch=pitch, index_rate=index_rate, protect=protect)
-        converter = _load_converter(model, index, device)
-        rvc = _rvc_effect(converter, params, stream, threaded=True, name=f"rvc {model.stem}")
-        typer.echo("Warming up the model...")
-        rvc.converter.warmup(graphs=cuda_graphs)
-        if converter.device.type == "cuda":
-            typer.echo(rvc.converter.graph_status())
+        try:
+            rvc = load_rvc(model, index, device, params, stream, cuda_graphs, notify=typer.echo)
+        except SessionError as exc:
+            _fail(str(exc))
         keymap["m"] = voice = rvc
 
-    engine_cls = _load_engine()
-    engine = engine_cls(
-        input_device=input_device,
-        output_device=output_device,
-        blocksize=blocksize,
-        samplerate=SAMPLERATE,
-        effect=voice,
-    )
+    session = Session(_load_engine(), input_device, output_device, blocksize, voice)
+    engine = session.engine
 
     budget_ms = 1000 * blocksize / SAMPLERATE
     try:
-        with rvc or contextlib.nullcontext(), engine, _key_reader() as keys:
+        with session, _key_reader() as keys:
             lat_in, lat_out = engine.latency
             typer.echo(
                 f"Block: {blocksize} samples ({budget_ms:.1f} ms budget). "
@@ -234,7 +224,7 @@ def run(
             typer.echo("Keys: " + ", ".join(f"{k} {_describe(v)}" for k, v in keymap.items()))
             typer.echo("q or Ctrl+C to stop.")
             typer.echo(f"-> {_describe(voice)}")
-            _control_loop(engine, keymap, keys)
+            _control_loop(session, keymap, keys)
     except KeyboardInterrupt:
         pass
 
@@ -383,33 +373,11 @@ def _torch_device_info(device) -> str:
     return f"Device: {device} ({name}), torch {torch.__version__}."
 
 
-def _find_index(model_path: Path) -> Path | None:
-    """Applio writes the .index next to the .pth: use it if there is exactly one."""
-    candidates = sorted(model_path.parent.glob("*.index"))
-    return candidates[0] if len(candidates) == 1 else None
-
-
 def _load_converter(model: Path, index: Path | None, device: str):
     """Load an RVC model (+ index, ContentVec, RMVPE) or exit with a clear error."""
-    from voicechange.rvc.converter import VoiceConverter
-    from voicechange.rvc.features import WeightsMissingError
-    from voicechange.rvc.model import ModelError, pick_device
-
-    if index is None:
-        index = _find_index(model)
-        if index is not None:
-            typer.echo(f"Using index {index}")
-    elif not index.is_file():
-        _fail(f"index file not found: {index}")
     try:
-        dev = pick_device(None if device == "auto" else device)
-    except ModelError as exc:
-        _fail(str(exc))
-    if dev.type == "cpu":
-        typer.echo("No CUDA GPU in use: converting on CPU (slow).")
-    try:
-        return VoiceConverter.from_files(model, index, device=str(dev))
-    except (ModelError, WeightsMissingError) as exc:
+        return load_converter(model, index, device, notify=typer.echo)
+    except SessionError as exc:
         _fail(str(exc))
 
 
@@ -434,14 +402,6 @@ def _stream_params(
         )
     except ValueError as exc:
         _fail(str(exc))
-
-
-def _rvc_effect(converter, params, stream, threaded: bool, name: str):
-    from voicechange.rvc.realtime import RVCEffect, StreamingConverter
-
-    return RVCEffect(
-        StreamingConverter(converter, params, stream), threaded=threaded, voice_name=name
-    )
 
 
 # Shared RVC options for run / process / bench.
@@ -549,9 +509,11 @@ def process(
 
         params = ConversionParams(pitch=pitch, index_rate=index_rate, protect=protect)
         if stream:
+            from voicechange.rvc.realtime import RVCEffect, StreamingConverter
+
             chunks = _stream_params(block_ms, crossfade_ms, extra_ms, lookahead_ms, 0, gate_db)
             converter = _load_converter(model, index, device)
-            effect = _rvc_effect(converter, params, chunks, threaded=False, name=model.stem)
+            effect = RVCEffect(StreamingConverter(converter, params, chunks), threaded=False)
             try:
                 out = process_file(input_file, output_file, effect, blocksize)
             except sf.LibsndfileError as exc:

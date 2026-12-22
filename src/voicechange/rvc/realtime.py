@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 import torch
@@ -325,6 +325,10 @@ class RVCEffect(Effect):
 
     def __exit__(self, *exc) -> None:
         self.close()
+
+    def set_pitch(self, pitch: float) -> None:
+        """Change the pitch shift (semitones) from the next chunk on."""
+        self.converter.conversion = replace(self.converter.conversion, pitch=pitch)
 
     def stats(self) -> RVCStats:
         """Counters since the last `reset`."""
