@@ -207,6 +207,38 @@ class StreamingConverter:
         return "CUDA graphs: " + ", ".join(parts) + "."
 
 
+@dataclass(frozen=True)
+class RVCStats:
+    chunks: int = 0
+    gated: int = 0  # chunks skipped as silence
+    failed: int = 0  # chunks that raised
+    underruns: int = 0
+    overflows: int = 0
+    busy_s: float = 0.0  # total processing time
+    worst_s: float = 0.0  # slowest chunk
+    error: str | None = None  # last failure
+
+    @property
+    def mean_ms(self) -> float:
+        return 1000 * self.busy_s / self.chunks if self.chunks else 0.0
+
+    @property
+    def worst_ms(self) -> float:
+        return 1000 * self.worst_s
+
+    def __add__(self, later: RVCStats) -> RVCStats:
+        return RVCStats(
+            chunks=self.chunks + later.chunks,
+            gated=self.gated + later.gated,
+            failed=self.failed + later.failed,
+            underruns=self.underruns + later.underruns,
+            overflows=self.overflows + later.overflows,
+            busy_s=self.busy_s + later.busy_s,
+            worst_s=max(self.worst_s, later.worst_s),
+            error=later.error or self.error,
+        )
+
+
 class RVCEffect(Effect):
     """RVC voice for the audio callback.
 
@@ -243,15 +275,19 @@ class RVCEffect(Effect):
         self._in = RingBuffer(self.head_start + 3 * chunk + max_block)
         self._out = RingBuffer(self.head_start + 4 * chunk + max_block)
         self._chunk_in = np.zeros(chunk, dtype=np.float32)
-        self._times = np.zeros(4096)  # processing seconds per chunk (worker side)
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
+        self._earlier = RVCStats()  # activations before the last reset
+        self._clear_stats()
         self.reset()
 
     # -- control thread -------------------------------------------------------------
 
     def reset(self) -> None:
-        """Clear all state. Stops and restarts the worker if it was running."""
+        """Clear all state. Stops and restarts the worker if it was running.
+
+        The counters start again from 0; `session_stats` still adds them up.
+        """
         running = self._thread is not None
         self.close()
         self.converter.reset()
@@ -259,10 +295,15 @@ class RVCEffect(Effect):
         self._out.clear()
         self._out.write(np.zeros(self.head_start, dtype=np.float32))
         self._deficit = 0
-        self.chunks = self.gated = self.underruns = self.overflows = self.failed = 0
-        self.error: str | None = None  # last chunk failure, for the control thread to report
+        self._earlier = self.session_stats()
+        self._clear_stats()
         if running:
             self.start()
+
+    def _clear_stats(self) -> None:
+        self.chunks = self.gated = self.underruns = self.overflows = self.failed = 0
+        self.busy_s = self.worst_s = 0.0
+        self.error: str | None = None  # last chunk failure, for the control thread to report
 
     def start(self) -> None:
         if self.threaded and self._thread is None:
@@ -283,13 +324,27 @@ class RVCEffect(Effect):
     def __exit__(self, *exc) -> None:
         self.close()
 
+    def stats(self) -> RVCStats:
+        """Counters since the last `reset`."""
+        return RVCStats(
+            chunks=self.chunks,
+            gated=self.gated,
+            failed=self.failed,
+            underruns=self.underruns,
+            overflows=self.overflows,
+            busy_s=self.busy_s,
+            worst_s=self.worst_s,
+            error=self.error,
+        )
+
+    def session_stats(self) -> RVCStats:
+        """Counters since the effect was created, over every activation."""
+        return self._earlier + self.stats()
+
     def processing_ms(self) -> tuple[float, float]:
-        """(mean, max) milliseconds per chunk so far."""
-        n = min(self.chunks, len(self._times))
-        if n == 0:
-            return 0.0, 0.0
-        t = self._times[:n]
-        return 1000 * float(t.mean()), 1000 * float(t.max())
+        """(mean, max) milliseconds per chunk since the last `reset`."""
+        stats = self.stats()
+        return stats.mean_ms, stats.worst_ms
 
     # -- worker -----------------------------------------------------------------------
 
@@ -307,7 +362,9 @@ class RVCEffect(Effect):
                 self.error = f"{type(exc).__name__}: {message}"
                 self.failed += 1
                 out = self.converter.silent_chunk()
-            self._times[self.chunks % len(self._times)] = time.perf_counter() - start
+            elapsed = time.perf_counter() - start
+            self.busy_s += elapsed
+            self.worst_s = max(self.worst_s, elapsed)
             self.gated += self.converter.gated
             self.chunks += 1
             self._out.write(out)

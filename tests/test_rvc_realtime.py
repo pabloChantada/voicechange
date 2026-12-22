@@ -365,3 +365,23 @@ def test_reset_forgets_the_error(monkeypatch):
     assert effect.error is not None
     effect.reset()
     assert effect.error is None and effect.failed == 0
+
+
+def test_session_stats_add_up_all_activations(monkeypatch):
+    effect = RVCEffect(IdentityConverter())
+    fail_chunks(monkeypatch, effect.converter, {0})
+    block = make_sine(220, 1.0)
+    effect.process(block)  # more than both rings hold: one overflow and one underrun
+    effect._convert_ready_chunks()
+    first = effect.session_stats()
+    assert (first.underruns, first.overflows, first.failed) == (1, 1, 1)
+    assert first.chunks == effect.chunks > 0 and first.worst_ms >= first.mean_ms > 0
+
+    effect.reset()  # what pressing 0 and then m does
+    assert effect.session_stats() == first
+    effect.process(block)
+    effect._convert_ready_chunks()
+    total = effect.session_stats()
+    assert (total.underruns, total.overflows, total.failed) == (2, 2, 1)
+    assert total.chunks == first.chunks + effect.chunks
+    assert total.error == "RuntimeError: CUDA out of memory"

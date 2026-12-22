@@ -423,3 +423,26 @@ def test_run_reports_a_failing_model(tmp_path, monkeypatch):
     stats = result.output.split("Stopped.")[1]
     assert "chunks failed" in stats and "CUDA out of memory" in stats
     assert "GPU was late" not in stats
+
+
+def test_run_stats_cover_every_activation(tmp_path, monkeypatch):
+    from conftest import make_harmonic
+    from rvc_fakes import save_fake_model
+
+    _fake_rvc(monkeypatch)
+
+    class DropoutKeys(FakeKeys):
+        """The first poll finds the RVC voice active and makes it run dry."""
+
+        def poll(self):
+            if len(self.keys) == len(FakeKeys.script):
+                FakeEngine.instances[0].effect.process(make_harmonic(150, 1.0))
+            return super().poll()
+
+    monkeypatch.setattr(cli, "_key_reader", DropoutKeys)
+    FakeKeys.script = [None, "0", "m", "q"]
+    model = save_fake_model(tmp_path / "voice.pth")
+    result = runner.invoke(cli.app, ["run", "-i", "1", "-o", "2", "-m", str(model), *FAST_RVC])
+    assert result.exit_code == 0, result.output
+    assert "1 underruns, 1 overflows" in result.output
+    assert "GPU was late" in result.output

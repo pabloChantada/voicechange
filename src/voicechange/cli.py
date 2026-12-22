@@ -259,15 +259,16 @@ def _rvc_latency(rvc) -> str:
 
 
 def _rvc_stats(rvc) -> str:
-    mean, worst = rvc.processing_ms()
+    stats = rvc.session_stats()
     margin = 1000 * rvc.converter.stream.margin_s
     text = (
-        f"RVC: {rvc.chunks} chunks ({rvc.gated} silent), {mean:.1f} ms mean / {worst:.1f} ms max "
-        f"per chunk, {rvc.underruns} underruns, {rvc.overflows} overflows."
+        f"RVC: {stats.chunks} chunks ({stats.gated} silent), {stats.mean_ms:.1f} ms mean / "
+        f"{stats.worst_ms:.1f} ms max per chunk, {stats.underruns} underruns, "
+        f"{stats.overflows} overflows."
     )
-    if rvc.failed:
-        text += f" {rvc.failed} chunks failed, last error: {rvc.error}."
-    elif rvc.underruns or worst > margin:
+    if stats.failed:
+        text += f" {stats.failed} chunks failed, last error: {stats.error}."
+    elif stats.underruns or stats.worst_ms > margin:
         text += " The GPU was late at times: raise --margin-ms (or --block-ms)."
     return text
 
