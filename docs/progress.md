@@ -14,6 +14,7 @@ Trabajo actual: cerrar M3 (RVC en tiempo real). El código está y los errores d
 | V3 | Bajar la latencia de ~374 ms a < 300 ms | Plan hecho; falta medir en Windows |
 | V4 | Prueba en la RTX 3060, escucha y cierre de M3 | Pendiente |
 | M4 | Interfaz | Código hecho (2026-12-22), sin dependencias nuevas; pendiente de confirmar el ADR 0006 y de probar en Windows |
+| M5 | Modelos de personaje | `voicechange dataset`, README y ADR 0007 (propuesta) hechos (2026-12-22); falta confirmar el ADR, probar con audio real y entrenar un modelo |
 
 ## Cambios implementados
 
@@ -41,8 +42,9 @@ Una fila por cambio, al cerrar cada hito. En «Tests» va el resultado real, tam
 | 2026-12-22 | M4 (revisión) | La ventana no espera a la voz anterior al cambiar o parar | Se paraba (1,5 s simulados) y el cartel podía mentir | El cartel se lee del motor | 8, pasan | Cambiar de modelo hablando y pulsar la tecla a la vez | 013ad1c |
 | 2026-12-22 | M4 (revisión) | Tono, dispositivos repetidos y aviso de fallo | Tono guardado en otro modelo; se elegía un dispositivo al azar; el aviso no se iba | Cada tono en su modelo; se pide elegir; el aviso se va y quedan contados los fallos | 3 nuevos y 1 ampliado, pasan | Elegir de nuevo si hay dos dispositivos con el mismo nombre | 013ad1c |
 | 2026-12-22 | M4 (revisión) | Grabar los CUDA graphs de un modelo pausa la voz que suena | PyTorch lo da como error si otro hilo usa la GPU | Silencio mientras graba, nunca la voz real | 2 en CPU, pasan | **Sin probar en GPU**: elegir un segundo modelo hablando | 2f5f2bf |
+| 2026-12-22 | M5 | `voicechange dataset` | Preparar los clips a mano | Quita silencios, hace clips de 3–10 s y aparta lo que parece música, ruido o sin voz, con el motivo. No toca los originales | 45 nuevos, pasan; detección medida abajo | Pasarlo a una carpeta de un personaje y escuchar `clips/` y `rejected/` | 94a2cf9 |
 
-Resultados completos (nube, sin GPU ni micro, `-m "not audio_device and not gpu"`): antes de V2, 364 pasan, 7 saltados y 7 excluidos; después de V2, 412 pasan, 7 saltados y 7 excluidos. Con la revisión de V2 y M4, 521 pasan, 8 saltados (el nuevo es la ventana, que se prueba aparte) y 7 excluidos. Con la revisión de M4, 543 pasan, 8 saltados y 7 excluidos; los 10 de la ventana pasan aparte, en una pantalla virtual. Ruff sin avisos.
+Resultados completos (nube, sin GPU ni micro, `-m "not audio_device and not gpu"`): antes de V2, 364 pasan, 7 saltados y 7 excluidos; después de V2, 412 pasan, 7 saltados y 7 excluidos. Con la revisión de V2 y M4, 521 pasan, 8 saltados (el nuevo es la ventana, que se prueba aparte) y 7 excluidos. Con la revisión de M4, 543 pasan, 8 saltados y 7 excluidos; los 10 de la ventana pasan aparte, en una pantalla virtual. Con el margen y M5, 589 pasan, 8 saltados y 7 excluidos. Ruff sin avisos.
 
 Pendiente de la prueba de Chantada: nada de esto se ha probado con un modelo RVC real, GPU, micro, VB-Cable ni en Windows. Los números salen de un conversor «identidad» y de señales sintéticas. No hay archivos de escucha porque en la nube no están los pesos de RVC: se generan con los pasos 5 y 6 del plan de latencia.
 
@@ -56,6 +58,16 @@ Pendiente de la prueba de Chantada: nada de esto se ha probado con un modelo RVC
 6. Tecla global en los dos modos, primero fuera del juego y luego dentro.
 7. Desconectar un dispositivo con el audio en marcha: tiene que pararse y avisar.
 8. Con un modelo RVC sonando, elegir otro mientras hablas: puede haber un corte de silencio al final de la carga, sin errores y sin que salga tu voz real. Con `run`, `CUDA graphs` tiene que decir «on».
+
+### Detección de `voicechange dataset` (M5)
+
+Medida con `scripts/measure_dataset.py`: sonidos sintéticos sobre `voice.wav` (tablas completas en el ADR 0007).
+
+- Música y ruido con la voz hasta 10 dB por encima: 97–100 % detectado. A 15 dB, 60–100 %. A 20 dB o más, el ruido casi no se detecta y la música depende del tipo.
+- Efectos cortos sueltos: detectados todos menos el láser (0 %). **Encima de la voz: 0 %**; hay que escuchar los clips.
+- Voz limpia apartada por error: 5 % (28 % con la voz 5 semitonos más grave).
+
+Antes de entrenar, Chantada tiene que leer la política de Riot: desde la nube no se pudo abrir.
 
 ## Plan de latencia (V3)
 

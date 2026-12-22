@@ -52,6 +52,47 @@ Your choices are remembered in `%APPDATA%\voicechange\settings.json`. To see a d
 
 Models trained on game audio are for private use among friends only: never upload them anywhere (see `SPEC.md` §8).
 
+## Train a character voice
+
+Training is done in [Applio](https://github.com/IAHispano/Applio); voicechange prepares the audio and uses the result. You need a folder with audio **you already have** of one character: voicechange does not download or extract anything.
+
+**1. Prepare the clips**
+
+```
+uv run voicechange dataset in/character out/character
+```
+
+It removes silences, makes clips of 3-10 s and rejects what seems to have music, noise or no voice. Your files are never changed. You get:
+
+- `clips/`: for training.
+- `rejected/`: what was left out, named by reason. Copy what is good to `clips/`.
+- `report.csv`: where each piece comes from and why it was rejected.
+
+**Listen to `clips/` before training.** The detection makes mistakes: in our synthetic tests it caught nearly all music and noise only when the voice was at most 10 dB louder, and **never** caught a short effect over the voice ([ADR 0007](docs/decisions/0007-training-audio.md) has the numbers). Limits can be changed (`--help`): for example, `--max-steady 0.4` if a low voice is rejected as music.
+
+**2. Train in Applio** (names can change between versions; its documentation has the details)
+
+1. In the *Train* tab, give the model a name and choose the `clips` folder as the dataset.
+2. Preprocess. The clips are already clean of silences; no noise reduction is needed.
+3. Extract the features with `rmvpe` for pitch and **`contentvec`** as the embedder: voicechange only has that one, and a model trained with another will sound wrong.
+4. Train from the pretrained base models, and generate the index.
+5. Listen to several checkpoints: more epochs are not always better.
+
+**3. Use it here.** Copy the exported `.pth` and its `.index` to a folder in `models/`, such as `models/character/`:
+
+```
+uv run voicechange process in.wav out/test.wav -m models/character/character.pth --pitch 4
+uv run voicechange run -i 3 -o 7 -m models/character/character.pth --pitch 4
+```
+
+**4. Share it with friends, in private.** Send the `.pth` and the `.index` directly to the person: a private message or a file shared only with their account, not a link that anyone can open. They copy them to their `models/` folder.
+
+- **Never publish** a model trained on game audio, or its clips: no repo, release, model site or public server. The audio belongs to the game's owner and the voice to a real actor.
+- Ask your friends not to pass it on.
+- For public videos or demos use the DSP presets or your own voice.
+- Do not train the voice of a real person without their permission, and do not use a voice to pass as someone.
+- A `.pth` from a stranger can be dangerous to open in other programs: only open models from people you trust.
+
 ## Development
 
 ```
