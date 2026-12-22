@@ -2,6 +2,7 @@
 
 import time
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -10,11 +11,12 @@ from conftest import SR, blockwise, make_harmonic, make_sine
 from rvc_fakes import ConstantPitch, FakeEmbedder, save_fake_model
 from scipy import signal
 
-from voicechange.audio.io import process_audio
+from voicechange.audio.io import process_audio, read_wav
 from voicechange.rvc.converter import ConversionParams, VoiceConverter
 from voicechange.rvc.model import load_model
 from voicechange.rvc.realtime import RVCEffect, StreamingConverter, StreamParams
 
+FIXTURE = Path(__file__).parent / "fixtures" / "voice.wav"
 FAST = StreamParams(
     block_s=0.06, crossfade_s=0.02, extra_s=0.1, lookahead_s=0.02, margin_s=0.03, gate_db=-60
 )
@@ -184,6 +186,32 @@ def test_gate_does_not_cut_the_end_of_speech(stream, end_ms):
         outs.append(process_audio(effect, x)[:, 0])
     assert np.abs(outs[1][end - 1440 : end - 960]).max() > 0.01  # the ending is there to be cut
     np.testing.assert_allclose(outs[0], outs[1], atol=0.0018)  # the gate level, -55 dBFS
+
+
+@pytest.mark.parametrize("end_ms", [600, 612, 625, 650, 688])
+@pytest.mark.parametrize("lookahead_s", [0.05, 0.2, 0.5])
+def test_gate_keeps_a_short_quiet_ending(lookahead_s, end_ms):
+    # -50 dBFS, just over the gate: averaged over a long unplayed region it would look silent.
+    x = 0.00894 * make_sine(220, 1.5)
+    x[end_ms * SR // 1000 :] = 0
+    last = []
+    for gate_db in (-55.0, -200.0):
+        stream = StreamParams(lookahead_s=lookahead_s, gate_db=gate_db)
+        effect = RVCEffect(IdentityConverter(stream), threaded=False)
+        y = process_audio(effect, x)[:, 0]
+        last.append(np.nonzero(np.abs(y) > 0.003)[0][-1])
+    assert last[1] - last[0] <= 0.005 * SR
+
+
+def test_gate_still_mutes_the_room_noise_of_the_fixture():
+    # The pauses of Chantada's recording (-59 to -80 dBFS) must keep skipping the GPU.
+    x = read_wav(FIXTURE)[:, 0]
+    sc = IdentityConverter(StreamParams())
+    gated = []
+    for i in range(0, len(x) - sc.chunk + 1, sc.chunk):
+        sc.process_chunk(x[i : i + sc.chunk])
+        gated.append(sc.gated)
+    assert [i for i, g in enumerate(gated) if g and i > 0] == [1, 2, 3, 4, 45, 46]
 
 
 def test_gate_still_mutes_the_pause_after_speech():
