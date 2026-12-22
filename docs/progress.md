@@ -34,8 +34,14 @@ Una fila por cambio, al cerrar cada hito. En «Tests» va el resultado real, tam
 | 2026-12-22 | M4 | Tecla global y ajustes guardados | No existían | Solo lee la tecla (sin hooks); ajustes en JSON, a prueba de archivos dañados | 24 nuevos, pasan (teclado simulado) | La tecla con el juego delante; ver si el anti-cheat protesta. Se puede dejar en «(none)» | 73e5ae3 |
 | 2026-12-22 | M4 | Motor: apagar el efecto sin parar la voz, y nivel de entrada | `0` quitaba la voz | La voz sigue lista: al encender no hay silencio | 4 nuevos, pasan | Encender y apagar hablando | 87244f2, 6a7efb1 |
 | 2026-12-22 | M4 | Ventana `voicechange ui` | Solo consola | Voz, tono, medidor, encendido, tecla y dispositivos recordados | 46 nuevos sin pantalla, pasan; 8 con la ventana real en una pantalla virtual de Linux, pasan (aparte: sin pantalla se saltan) | La lista de abajo | ddf4898 |
+| 2026-12-22 | M4 (revisión) | La cola de «pulsar para hablar» cuenta el retardo del micro y dos bloques | Con 30 ms de retardo de entrada, el final salía con tu voz real | Cola = entrada + voz + 2 bloques | 1 nuevo y 1 ampliado, pasan | Soltar la tecla justo al acabar una palabra | 013ad1c |
+| 2026-12-22 | M4 (revisión) | Un dispositivo que falla al abrir se cierra | Tres intentos dejaban tres abiertos | Ninguno abierto | 1, pasa | Nada especial | e81776f |
+| 2026-12-22 | M4 (revisión) | Encender y apagar el efecto sin chasquido | Saltos de hasta 0,85 | Fundido de 8 ms; al encender, tu voz real se oye, bajando, solo esos 8 ms | 9, pasan | Encender y apagar hablando | e81776f |
+| 2026-12-22 | M4 (revisión) | La ventana no espera a la voz anterior al cambiar o parar | Se paraba (1,5 s simulados) y el cartel podía mentir | El cartel se lee del motor | 8, pasan | Cambiar de modelo hablando y pulsar la tecla a la vez | 013ad1c |
+| 2026-12-22 | M4 (revisión) | Tono, dispositivos repetidos y aviso de fallo | Tono guardado en otro modelo; se elegía un dispositivo al azar; el aviso no se iba | Cada tono en su modelo; se pide elegir; el aviso se va y quedan contados los fallos | 3 nuevos y 1 ampliado, pasan | Elegir de nuevo si hay dos dispositivos con el mismo nombre | 013ad1c |
+| 2026-12-22 | M4 (revisión) | Grabar los CUDA graphs de un modelo pausa la voz que suena | PyTorch lo da como error si otro hilo usa la GPU | Silencio mientras graba, nunca la voz real | 2 en CPU, pasan | **Sin probar en GPU**: elegir un segundo modelo hablando | 2f5f2bf |
 
-Resultados completos (nube, sin GPU ni micro, `-m "not audio_device and not gpu"`): antes de V2, 364 pasan, 7 saltados y 7 excluidos; después de V2, 412 pasan, 7 saltados y 7 excluidos. Con la revisión de V2 y M4, 521 pasan, 8 saltados (el nuevo es la ventana, que se prueba aparte) y 7 excluidos. Ruff sin avisos.
+Resultados completos (nube, sin GPU ni micro, `-m "not audio_device and not gpu"`): antes de V2, 364 pasan, 7 saltados y 7 excluidos; después de V2, 412 pasan, 7 saltados y 7 excluidos. Con la revisión de V2 y M4, 521 pasan, 8 saltados (el nuevo es la ventana, que se prueba aparte) y 7 excluidos. Con la revisión de M4, 543 pasan, 8 saltados y 7 excluidos; los 10 de la ventana pasan aparte, en una pantalla virtual. Ruff sin avisos.
 
 Pendiente de la prueba de Chantada: nada de esto se ha probado con un modelo RVC real, GPU, micro, VB-Cable ni en Windows. Los números salen de un conversor «identidad» y de señales sintéticas. No hay archivos de escucha porque en la nube no están los pesos de RVC: se generan con los pasos 5 y 6 del plan de latencia.
 
@@ -48,6 +54,7 @@ Pendiente de la prueba de Chantada: nada de esto se ha probado con un modelo RVC
 5. Cerrar y volver a abrir: recuerda todo. Cerrar también mientras carga un modelo.
 6. Tecla global en los dos modos, primero fuera del juego y luego dentro.
 7. Desconectar un dispositivo con el audio en marcha: tiene que pararse y avisar.
+8. Con un modelo RVC sonando, elegir otro mientras hablas: puede haber un corte de silencio al final de la carga, sin errores y sin que salga tu voz real. Con `run`, `CUDA graphs` tiene que decir «on».
 
 ## Plan de latencia (V3)
 
