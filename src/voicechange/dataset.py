@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import csv
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -17,7 +17,7 @@ import numpy as np
 import soundfile as sf
 from scipy import signal
 
-from voicechange.audio.io import read_wav, write_wav
+from voicechange.audio.io import read_blocks, write_wav
 from voicechange.dataset_output import CLIPS, COLUMNS, REJECTED, REPORT, DatasetError, Output
 from voicechange.effects.base import SAMPLERATE
 
@@ -97,9 +97,12 @@ def frame_levels(x: np.ndarray) -> np.ndarray:
 
 def find_phrases(x: np.ndarray, p: DatasetParams) -> list[tuple[int, int]]:
     """(start, end) of what is not silence, with padding, long phrases already cut."""
-    if len(x) == 0:
+    return _phrases(frame_levels(x), len(x), p)
+
+
+def _phrases(levels: np.ndarray, n: int, p: DatasetParams) -> list[tuple[int, int]]:
+    if n == 0:
         return []
-    levels = frame_levels(x)
     loud = np.percentile(levels, 95)
     if loud < SILENT_DBFS:
         return []
@@ -112,7 +115,7 @@ def find_phrases(x: np.ndarray, p: DatasetParams) -> list[tuple[int, int]]:
     for i, (start, end) in enumerate(zip(starts, ends, strict=True)):
         # Two phrases share the pause between them: no audio is used twice.
         before = (ends[i - 1] + start) // 2 if i > 0 else 0
-        after = (end + starts[i + 1]) // 2 if i + 1 < len(starts) else len(x)
+        after = (end + starts[i + 1]) // 2 if i + 1 < len(starts) else n
         phrases.append((max(before, start - pad), min(after, end + pad)))
     # A piece this long can still be joined to one that is too short to be a clip.
     longest = round((p.max_s - p.min_s) * SAMPLERATE)
@@ -286,17 +289,52 @@ class _Writer:
             writer.writerows(self.rows)
 
 
-def _read(path: Path) -> np.ndarray:
-    """1-D audio at 48 kHz, or DatasetError with the reason."""
+def stream_levels(blocks: Iterable[np.ndarray]) -> tuple[int, np.ndarray]:
+    """Number of samples and `frame_levels` of audio that comes in blocks of any size."""
+    n, found = 0, []
+    buffer = np.zeros(0, dtype=np.float32)
+    skip = 0  # frames at the start of the buffer that are there only as context
+    for block in blocks:
+        n += len(block)
+        buffer = np.concatenate([buffer, block])
+        ready = len(buffer) // HOP - 2  # the later ones still need samples to come
+        if ready > skip:
+            found.append(frame_levels(buffer)[skip:ready])
+            start = max(0, ready - 2)
+            buffer, skip = buffer[start * HOP :], ready - start
+    found.append(frame_levels(buffer)[skip:])
+    return n, np.concatenate(found)
+
+
+def _slices(
+    blocks: Iterable[np.ndarray], phrases: list[tuple[int, int]]
+) -> Iterator[tuple[int, int, np.ndarray]]:
+    """(start, end, audio) of each phrase. They must be in order and not overlap."""
+    source = iter(blocks)
+    buffer, offset = np.zeros(0, dtype=np.float32), 0
+    for start, end in phrases:
+        while offset + len(buffer) < end:
+            keep = max(0, min(start - offset, len(buffer)))
+            buffer, offset = np.concatenate([buffer[keep:], next(source)]), offset + keep
+        yield start, end, buffer[start - offset : end - offset].copy()
+
+
+def _checked(blocks: Iterable[np.ndarray]) -> Iterator[np.ndarray]:
+    for block in blocks:
+        if not np.isfinite(block).all():
+            raise DatasetError("has invalid samples")
+        yield block
+
+
+def _scan(path: Path) -> tuple[int, np.ndarray]:
+    """Samples and levels of a file, or DatasetError with the reason it cannot be used."""
     try:
-        x = read_wav(path)[:, 0]
+        n, levels = stream_levels(_checked(read_blocks(path)))
     except (sf.SoundFileError, OSError) as exc:
         raise DatasetError(f"cannot be read ({exc})") from exc
-    if len(x) == 0:
+    if n == 0:
         raise DatasetError("is empty")
-    if not np.isfinite(x).all():
-        raise DatasetError("has invalid samples")
-    return x
+    return n, levels
 
 
 def build_dataset(
@@ -341,17 +379,17 @@ def _convert(
             folder = path.parent
         notify(source)
         try:
-            x = _read(path)
+            n, levels = _scan(path)
         except DatasetError as exc:
             writer.problem(source, str(exc))
             continue
         summary.files += 1
-        summary.input_s += len(x) / SAMPLERATE
-        phrases = find_phrases(x, p)
+        summary.input_s += n / SAMPLERATE
+        phrases = _phrases(levels, n, p)
         if not phrases:
             writer.problem(source, "is silent")
-        for start, end in phrases:
-            audio = x[start:end]
+        # Read again: a long file is never whole in memory.
+        for start, end, audio in _slices(read_blocks(path), phrases):
             piece = Piece(source, start, end, measure(audio))
             reason = judge(piece.measures, p)
             if reason is None:

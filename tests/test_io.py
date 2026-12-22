@@ -3,7 +3,7 @@ import pytest
 import soundfile as sf
 from conftest import SR, make_noise, make_sine
 
-from voicechange.audio.io import process_audio, process_file, read_wav, write_wav
+from voicechange.audio.io import process_audio, process_file, read_blocks, read_wav, write_wav
 from voicechange.effects import Effect, create_effect
 
 
@@ -80,3 +80,21 @@ def test_process_file(tmp_path):
     assert (tmp_path / "out" / "o.wav").is_file()
     assert len(out) == int(0.5 * SR)
     assert np.abs(out).max() == pytest.approx(0.25, abs=1e-3)
+
+
+@pytest.mark.parametrize("channels", [1, 2])
+@pytest.mark.parametrize("rate", [8_000, 11_025, 32_000, 44_100, 48_000, 96_000])
+def test_read_blocks_gives_the_same_as_read_wav(tmp_path, rate, channels):
+    x = np.random.default_rng(0).uniform(-0.5, 0.5, (int(2.345 * rate), channels))
+    sf.write(tmp_path / "x.wav", x, rate, subtype="FLOAT")
+    blocks = list(read_blocks(tmp_path / "x.wav", seconds=0.5))
+    assert len(blocks) > 1 and all(b.dtype == np.float32 and b.ndim == 1 for b in blocks)
+    expected = read_wav(tmp_path / "x.wav")[:, 0]
+    np.testing.assert_allclose(np.concatenate(blocks), expected, atol=1e-6)
+
+
+@pytest.mark.parametrize("n", [0, 1, 50])
+def test_read_blocks_of_tiny_files(tmp_path, n):
+    sf.write(tmp_path / "x.wav", np.full(n, 0.5), 44_100, subtype="FLOAT")
+    y = np.concatenate([np.zeros(0), *read_blocks(tmp_path / "x.wav")])
+    assert len(y) == int(np.ceil(n * 48_000 / 44_100))

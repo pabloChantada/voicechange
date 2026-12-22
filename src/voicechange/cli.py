@@ -32,6 +32,10 @@ app.add_typer(rvc_app, name="rvc")
 @app.callback()
 def _main() -> None:
     """Real-time voice changer (DSP effects + RVC models)."""
+    # Redirected to a file, Windows uses cp1252: a Japanese name must not stop the program.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
 
 
 def _fail(message: str) -> NoReturn:

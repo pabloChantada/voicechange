@@ -3,6 +3,9 @@
 import csv
 import hashlib
 import os
+import subprocess
+import sys
+import tracemalloc
 from pathlib import Path
 
 import numpy as np
@@ -19,8 +22,10 @@ from voicechange.dataset import (
     DatasetParams,
     build_dataset,
     find_phrases,
+    frame_levels,
     judge,
     measure,
+    stream_levels,
 )
 
 P = DatasetParams()
@@ -416,6 +421,38 @@ def test_an_interrupted_run_leaves_everything_as_it_was(made, overwrite):
     assert snapshot(out) == before
 
 
+# -- long files ------------------------------------------------------------------------
+
+
+def test_long_files_do_not_fill_the_memory(dirs):
+    src, out = dirs
+    x = np.concatenate([silence(1), phrase(12), silence(1)])
+    with sf.SoundFile(src / "long.wav", "w", 44_100, 2) as f:
+        f.write(np.stack([x, x], axis=1))
+        for _ in range(180):
+            f.write(np.zeros((44_100, 2), dtype=np.float32))
+        f.write(np.stack([x, x], axis=1))
+    build_dataset(src, out)  # imports and caches first
+    tracemalloc.start()
+    try:
+        summary = build_dataset(src, out, overwrite=True)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert summary.input_s > 180 and len(rows(out)) >= 2
+    assert peak < 60e6  # the whole file is 64 MB as mono float64 before resampling
+
+
+def test_levels_in_blocks_are_the_same():
+    x = np.concatenate([phrase(3), silence(1), phrase(2.123)])
+    expected = frame_levels(x)
+    for size in (100, 480, 12_345, len(x)):
+        blocks = [x[i : i + size] for i in range(0, len(x), size)]
+        n, levels = stream_levels(blocks)
+        assert n == len(x)
+        np.testing.assert_allclose(levels, expected, atol=1e-6)
+
+
 @pytest.mark.parametrize("out", ["in", "in/out", "."])
 def test_input_and_output_cannot_contain_each_other(tmp_path, out):
     write(tmp_path / "in" / "a.wav", phrase(4))
@@ -473,6 +510,18 @@ def test_cli_prints_a_summary(dirs):
     assert result.exit_code == 1 and "--overwrite" in result.output
     result = runner.invoke(cli.app, ["dataset", str(src), str(out), "--overwrite"])
     assert result.exit_code == 0, result.output
+
+
+def test_cli_survives_names_the_output_cannot_show(dirs):
+    src, out = dirs
+    write(src / "\u30a2\u30fc\u30ea.wav", phrase(4))
+    code = "from voicechange.cli import app; app()"
+    env = {**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"}
+    args = [sys.executable, "-c", code, "dataset", str(src), str(out)]
+    result = subprocess.run(args, env=env, capture_output=True)
+    assert result.returncode == 0, result.stderr
+    assert b"???.wav" in result.stdout and b"Kept: 1 clips" in result.stdout
+    assert rows(out)[0]["source"] == "\u30a2\u30fc\u30ea.wav"
 
 
 def test_cli_fails_when_nothing_can_be_used(dirs):

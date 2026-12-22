@@ -6,7 +6,8 @@ format (mono float32, 48 kHz, shape (n, 1)) here and nowhere else.
 
 from __future__ import annotations
 
-from math import gcd
+from collections.abc import Iterator
+from math import ceil, gcd
 from pathlib import Path
 
 import numpy as np
@@ -29,6 +30,29 @@ def to_internal(audio: np.ndarray, samplerate: int) -> np.ndarray:
 def read_wav(path: str | Path) -> np.ndarray:
     audio, samplerate = sf.read(str(path), dtype="float32", always_2d=True)
     return to_internal(audio, samplerate)
+
+
+def read_blocks(path: str | Path, seconds: float = 10.0) -> Iterator[np.ndarray]:
+    """The same samples as `read_wav`, in 1-D blocks: a long file is never whole in memory."""
+    with sf.SoundFile(str(path)) as f:
+        g = gcd(SAMPLERATE, f.samplerate)
+        up, down = SAMPLERATE // g, f.samplerate // g
+        # Input samples that `resample_poly` looks at on each side (its filter has
+        # 10 * max(up, down) taps per side). Every cut is a multiple of `down`, so that it
+        # falls on an output sample.
+        context = down * ceil(10 * max(up, down) / up / down) if up != down else 0
+        size = max(1, round(seconds * f.samplerate))
+        buffer, done = np.zeros(0), 0  # `done`: samples of the buffer already converted
+        while len(new := f.read(size, dtype="float32", always_2d=True)):
+            buffer = np.concatenate([buffer, new.mean(axis=1, dtype=np.float64)])
+            ready = (len(buffer) - context) // down * down
+            if ready > done:
+                out = to_internal(buffer[: ready + context], f.samplerate)[:, 0]
+                yield out[done * up // down : ready * up // down]
+                keep = max(0, ready - context)
+                buffer, done = buffer[keep:], ready - keep
+        if len(buffer) > done:
+            yield to_internal(buffer, f.samplerate)[done * up // down :, 0]
 
 
 def write_wav(path: str | Path, audio: np.ndarray) -> None:
