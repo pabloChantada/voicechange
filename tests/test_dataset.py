@@ -2,6 +2,8 @@
 
 import csv
 import hashlib
+import os
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -11,6 +13,7 @@ from dataset_signals import CHECK, SR, TUNE, mix, voice
 from typer.testing import CliRunner
 
 from voicechange import cli
+from voicechange import dataset_output as output_module
 from voicechange.dataset import (
     DatasetError,
     DatasetParams,
@@ -244,10 +247,173 @@ def test_overwrite_keeps_the_pieces_the_user_recovered(dirs):
     write(src / "a.wav", phrase(4), silence(1), 0.3 * make_noise(1.0)[:, 0])
     build_dataset(src, out)
     (out / "rejected" / "no_voice_0001.wav").rename(out / "clips" / "no_voice_0001.wav")
-    (out / "clips" / "clip_12345.wav").write_bytes(b"from a very long run")
     build_dataset(src, out, overwrite=True)
     names = {p.name for p in (out / "clips").iterdir()}
     assert names == {"clip_0001.wav", "no_voice_0001.wav"}
+
+
+# -- `--overwrite` may only remove what an earlier run made ----------------------------
+
+
+@pytest.fixture
+def made(dirs):
+    """An earlier run with clips and rejected pieces, plus files of the user."""
+    src, out = dirs
+    write(src / "a.wav", phrase(12), silence(1), 0.3 * make_noise(1.0)[:, 0])
+    build_dataset(src, out)
+    (out / "clips" / "clip_2023.wav").write_bytes(b"mine")
+    (out / "rejected" / "my_take_2024.wav").write_bytes(b"mine")
+    return src, out
+
+
+def refuses(src, out, match=None):
+    """Nothing changes in either folder, and no temporary files stay."""
+    before = snapshot(src), snapshot(out)
+    with pytest.raises(DatasetError, match=match):
+        build_dataset(src, out, overwrite=True)
+    assert (snapshot(src), snapshot(out)) == before
+    assert {p.name for p in out.iterdir()} <= {"clips", "rejected", "report.csv", "real"}
+
+
+def relist(out, name, result="kept"):
+    """Add a row to the report, as if the command had written `name`."""
+    with (out / "report.csv").open("a", encoding="utf-8", newline="") as f:
+        f.write(f"{result},{name},,x.wav,0,1,0,0,0,\r\n")
+
+
+def test_overwrite_keeps_unlisted_files_with_names_like_ours(made):
+    src, out = made
+    build_dataset(src, out, overwrite=True)
+    assert (out / "clips" / "clip_2023.wav").read_bytes() == b"mine"
+    assert (out / "rejected" / "my_take_2024.wav").read_bytes() == b"mine"
+    assert {p.name for p in out.iterdir()} == {"clips", "rejected", "report.csv"}
+
+
+@pytest.mark.parametrize(
+    "report", [b"", b"name,notes\r\nx,y\r\n", b"\xff\xfe\x00bad", b"result;clip;reason\r\n"]
+)
+def test_a_report_that_is_not_ours_is_refused(made, report):
+    src, out = made
+    (out / "report.csv").write_bytes(report)
+    refuses(src, out, "report.csv")
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "../in/a.wav",
+        "clips/../../in/a.wav",
+        "/etc/passwd",
+        "C:/x/clip_0001.wav",
+        "clips\\clip_0001.wav",
+        "clips/mine.wav",
+        "rejected/my_take_2024.wav",
+        "rejected/clip_0001.wav",
+        "clips/clip_0001.wav\n",
+        "",
+    ],
+)
+def test_a_report_that_lists_strange_names_is_refused(made, name):
+    src, out = made
+    relist(out, f'"{name}"')
+    refuses(src, out, "report.csv")
+
+
+def test_a_listed_name_that_is_not_a_regular_file_is_refused(made):
+    src, out = made
+    clip = out / "clips" / "clip_0001.wav"
+    clip.unlink()
+    clip.symlink_to(src / "a.wav")
+    refuses(src, out, "clip_0001.wav")
+    clip.unlink()
+    clip.mkdir()
+    refuses(src, out, "clip_0001.wav")
+
+
+@pytest.mark.parametrize("folder", ["clips", "rejected"])
+@pytest.mark.parametrize("seen_as_link", [True, False])  # False: a Windows junction
+def test_linked_folders_are_refused(made, monkeypatch, folder, seen_as_link):
+    src, out = made
+    (out / folder).rename(src / "sub")
+    (out / folder).symlink_to(src / "sub", target_is_directory=True)
+    if not seen_as_link:
+        monkeypatch.setattr(output_module, "_is_link", lambda path: False)
+    refuses(src, out, folder)
+
+
+def test_a_linked_report_is_refused(made):
+    src, out = made
+    (out / "report.csv").rename(src / "report.csv")
+    (out / "report.csv").symlink_to(src / "report.csv")
+    refuses(src, out, "report.csv")
+
+
+def test_windows_junctions_are_links(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    mode = tmp_path.lstat().st_mode
+    for tag, link in ((0xA0000003, True), (0xA000000C, True), (0, False), (0x9000001A, False)):
+        # The last one is a OneDrive folder.
+        info = SimpleNamespace(st_mode=mode, st_reparse_tag=tag)
+        monkeypatch.setattr(output_module.os, "lstat", lambda path, info=info: info)
+        assert output_module._is_link(tmp_path) is link
+
+
+def test_a_new_clip_never_replaces_a_file_of_the_user(made):
+    src, out = made
+    (out / "clips" / "clip_0003.wav").write_bytes(b"mine")
+    write(src / "a.wav", phrase(30))
+    refuses(src, out, "clip_0003.wav")
+
+
+@pytest.mark.parametrize("locked", ["report.csv", "clip_0002.wav", "no_voice_0001.wav"])
+def test_a_file_open_in_another_program_loses_nothing(made, monkeypatch, locked):
+    src, out = made
+    real = os.replace
+
+    def replace(a, b):  # as Windows does
+        if ".dataset-" not in str(a) and Path(a).name == locked:
+            raise PermissionError(13, "in use", str(a))
+        if locked == "report.csv" and Path(b).name == locked:
+            raise PermissionError(13, "in use", str(b))
+        real(a, b)
+
+    monkeypatch.setattr(output_module.os, "replace", replace)
+    refuses(src, out, "in use")
+
+
+def test_a_locked_report_is_noticed_before_working(made, monkeypatch):
+    src, out = made
+    real = Path.open
+
+    def locked(self, mode="r", *args, **kwargs):
+        if self == out / "report.csv" and mode != "r":
+            raise PermissionError(13, "in use")
+        return real(self, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", locked)
+    said = []
+    with pytest.raises(DatasetError, match="report.csv"):
+        build_dataset(src, out, overwrite=True, notify=said.append)
+    assert said == []
+
+
+@pytest.mark.parametrize("overwrite", [False, True])
+def test_an_interrupted_run_leaves_everything_as_it_was(made, overwrite):
+    src, out = made
+    if not overwrite:
+        out = out.with_name("fresh")
+        out.mkdir()
+    before = snapshot(out)
+    write(src / "b.wav", phrase(4))
+
+    def stop(source):
+        if source == "b.wav":
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        build_dataset(src, out, overwrite=overwrite, notify=stop)
+    assert snapshot(out) == before
 
 
 @pytest.mark.parametrize("out", ["in", "in/out", "."])

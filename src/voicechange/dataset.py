@@ -8,9 +8,8 @@ Input files are only read. The same input always gives the same output.
 from __future__ import annotations
 
 import csv
-import re
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -19,6 +18,7 @@ import soundfile as sf
 from scipy import signal
 
 from voicechange.audio.io import read_wav, write_wav
+from voicechange.dataset_output import CLIPS, COLUMNS, REJECTED, REPORT, DatasetError, Output
 from voicechange.effects.base import SAMPLERATE
 
 HOP = SAMPLERATE // 100  # 10 ms
@@ -29,16 +29,6 @@ FADE_S = 0.005  # at each cut, so joins do not click
 
 READABLE = {".wav", ".flac", ".ogg", ".oga", ".opus", ".mp3", ".aif", ".aiff", ".w64", ".caf"}
 CONVERT_FIRST = {".m4a", ".mp4", ".aac", ".wma", ".mkv", ".webm", ".mov", ".avi", ".wem", ".bnk"}
-
-CLIPS, REJECTED, REPORT = "clips", "rejected", "report.csv"
-COLUMNS = (
-    "result", "clip", "reason", "source", "start_s", "end_s",
-    "background_db", "steady_tones", "voiced", "detail",
-)  # fmt: skip
-
-
-class DatasetError(ValueError):
-    """The folders or the options cannot be used; the message is for the user."""
 
 
 @dataclass(frozen=True)
@@ -219,6 +209,7 @@ class _Writer:
         self.p = params
         self.summary = summary
         self.rows: list[dict] = []
+        self.names: list[str] = []  # files written, relative to `out`
         self._numbers: Counter = Counter()
         self._waiting: list[tuple[Piece, np.ndarray]] = []  # not enough for a clip yet
         self._last: list[tuple[Piece, np.ndarray]] = []  # a clip that may still get a leftover
@@ -268,6 +259,7 @@ class _Writer:
         self._numbers[prefix] += 1
         name = f"{folder}/{prefix}_{self._numbers[prefix]:04d}.wav"
         write_wav(self.out / name, audio)
+        self.names.append(name)
         return name
 
     def _list(self, result: str, name: str, piece: Piece, reason: str = "") -> None:
@@ -288,37 +280,10 @@ class _Writer:
 
     def write_report(self) -> None:
         # utf-8-sig: Excel needs the mark to show accents.
-        with (self.out / REPORT).open("w", encoding="utf-8-sig", newline="") as f:
+        with (self.out / REPORT).open("w", encoding="utf-8-sig", errors="replace", newline="") as f:
             writer = csv.DictWriter(f, COLUMNS)
             writer.writeheader()
             writer.writerows(self.rows)
-
-
-def _prepare_output(in_dir: Path, out_dir: Path, overwrite: bool) -> None:
-    if not in_dir.is_dir():
-        raise DatasetError(f"the input must be an existing folder: {in_dir}")
-    src, out = in_dir.resolve(), out_dir.resolve()
-    if src == out or src in out.parents or out in src.parents:
-        raise DatasetError("the input and output folders cannot be one inside the other")
-    if out_dir.exists() and not out_dir.is_dir():
-        raise DatasetError(f"the output is a file, not a folder: {out_dir}")
-    if out_dir.is_dir() and any(out_dir.iterdir()):
-        if not overwrite:
-            raise DatasetError(f"{out_dir} is not empty: choose another folder or --overwrite")
-        if not (out_dir / REPORT).is_file():
-            raise DatasetError(f"{out_dir} was not made by this command: choose another folder")
-        for path in _own_files(out_dir):
-            path.unlink()
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-
-def _own_files(out_dir: Path) -> Iterator[Path]:
-    """What an earlier run wrote. Anything else belongs to the user, including the
-    rejected pieces copied to `clips/`."""
-    for folder, name in ((CLIPS, r"clip_\d{4,}\.wav"), (REJECTED, r"[a-z_]+_\d{4,}\.wav")):
-        if (out_dir / folder).is_dir():
-            files = list((out_dir / folder).iterdir())
-            yield from (path for path in files if re.fullmatch(name, path.name))
 
 
 def _read(path: Path) -> np.ndarray:
@@ -346,12 +311,21 @@ def build_dataset(
 
     `join_files`: short lines of the same folder may share a clip, in order of file name.
     """
-    p = params or DatasetParams()
-    _prepare_output(in_dir, out_dir, overwrite)
-    summary = Summary()
-    writer = _Writer(out_dir, p, summary)
-    writer.write_report()  # marks the folder as ours even if this run is interrupted
+    output = Output(in_dir, out_dir, overwrite)
+    try:
+        writer = _Writer(output.new, params or DatasetParams(), Summary())
+        _convert(in_dir, writer, join_files, notify)
+        writer.write_report()
+        output.commit(writer.names)
+    finally:
+        output.discard()
+    return writer.summary
 
+
+def _convert(
+    in_dir: Path, writer: _Writer, join_files: bool, notify: Callable[[str], None]
+) -> None:
+    p, summary = writer.p, writer.summary
     paths = sorted((q for q in in_dir.rglob("*") if q.is_file()), key=lambda q: q.parts)
     folder = None
     for path in paths:
@@ -385,5 +359,3 @@ def build_dataset(
             else:
                 writer.reject(piece, audio, reason)
     writer.end_group()
-    writer.write_report()
-    return summary
