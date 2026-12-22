@@ -232,7 +232,9 @@ class RVCEffect(Effect):
         # converted) plus, in real time, the margin for the processing time.
         self.head_start = chunk + margin
         self.latency_samples = self.head_start + converter.delay_samples
-        self._in = RingBuffer(4 * chunk + max_block)
+        # The input ring holds more than the head start, so by the time it is full the
+        # output has run dry and `_deficit` covers any input dropped (see `process`).
+        self._in = RingBuffer(self.head_start + 3 * chunk + max_block)
         self._out = RingBuffer(self.head_start + 4 * chunk + max_block)
         self._chunk_in = np.zeros(chunk, dtype=np.float32)
         self._times = np.zeros(4096)  # processing seconds per chunk (worker side)
@@ -306,8 +308,10 @@ class RVCEffect(Effect):
 
     def process(self, block: np.ndarray) -> np.ndarray:
         n = len(block)
-        if self._in.write(block[:, 0]) < n:
+        dropped = n - self._in.write(block[:, 0])
+        if dropped:
             self.overflows += 1  # worker far behind: drop input rather than wait
+            self._deficit -= dropped  # its output will never come: do not skip it later
         if not self.threaded:
             self._convert_ready_chunks()
         out = np.empty(n, dtype=np.float32)  # small; a reused buffer would alias between calls
@@ -316,7 +320,7 @@ class RVCEffect(Effect):
             out[got:] = 0
             self.underruns += 1
             self._deficit += n - got
-        if self._deficit:
+        if self._deficit > 0:
             # After an underrun the output is late: drop audio to get the latency back.
             self._deficit -= self._out.skip(self._deficit)
         return out.reshape(-1, 1)

@@ -270,3 +270,31 @@ def test_processing_stats():
     effect.process(make_sine(220, 0.3))
     mean, worst = effect.processing_ms()
     assert effect.chunks == 5 and 0 <= mean <= worst
+
+
+# -- recovery after a stall ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("margin_s", [0.03, 1.0])
+@pytest.mark.parametrize("stall_s", [0.3, 0.7, 1.5])
+def test_latency_and_audio_come_back_after_a_long_stall(stall_s, margin_s):
+    # The worker is driven by hand (never started), so the stall is exact and repeatable.
+    effect = RVCEffect(IdentityConverter(stream=replace(FAST, margin_s=margin_s)))
+    # Not periodic within the test: a wrong delay cannot look right by chance.
+    t = np.arange(int(5 * SR)) / SR
+    x = (0.5 * signal.chirp(t, 200, 5, 2000)).astype(np.float32).reshape(-1, 1)
+    stall = range(int(0.5 * SR), int((0.5 + stall_s) * SR))
+    out, underruns_at_resume = [], None
+    for i in range(0, len(x) - 511, 512):
+        out.append(effect.process(x[i : i + 512]))
+        if i not in stall:
+            effect._convert_ready_chunks()
+            if i >= stall.stop and underruns_at_resume is None:
+                underruns_at_resume = effect.underruns
+    y = np.concatenate(out)[:, 0]
+    if stall_s == 1.5:
+        assert effect.overflows > 0  # longer than the input ring: input was dropped
+    assert effect.underruns <= underruns_at_resume + 1  # no cuts once the worker is back
+    settled = stall.stop + 2 * effect.latency_samples + SR // 2
+    delayed = highpassed(x)[settled - effect.latency_samples : len(y) - effect.latency_samples]
+    np.testing.assert_allclose(y[settled:], delayed, atol=2e-3)
