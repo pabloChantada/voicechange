@@ -45,7 +45,9 @@ The quality rows are what is expected, not something measured here.
 4. Joins the good pieces into clips of 3-10 s, only within one folder. What does not reach 3 s is rejected as `too short`.
 5. Writes `clips/`, `rejected/` and `report.csv` (source, times, reason and measures of every piece), so a wrong rejection can be copied back.
 
-It never changes the input. It refuses an output folder that is not empty; `--overwrite` only replaces the output of an earlier run, and keeps files with other names. It adds no dependencies.
+It never changes the input. It refuses an output folder that is not empty. It adds no dependencies.
+
+`--overwrite` removes only the files listed in the `report.csv` of an earlier run. If that report was edited or lists strange names, or if `clips/` or `rejected/` is a link or a Windows junction, it stops and touches nothing. The new run is written completely in a temporary folder (`.dataset-...`) before the old one is replaced; if a file is open in another program, everything goes back. After a power cut that folder can stay: if it happens during the replacement, the old clips are inside, in `old/`.
 
 ## Measured detection
 
@@ -83,7 +85,10 @@ How far to trust this:
 
 - The command saves time, but does not replace listening. It says so when it ends.
 - For low voices, try `--max-steady 0.4` if good clips appear in `rejected/` as `music`.
-- With `--overwrite`, a clip added by hand and called like ours (`clip_0001.wav`) is replaced.
+- With `--overwrite`, a clip of an earlier run that was edited in place is replaced: it is still in the report. Save edits with another name.
+- Saving `report.csv` from Excel can change its format, and then `--overwrite` refuses that folder: use a new one.
+- Files are read in blocks, twice: 11 minutes of 44.1 kHz stereo went from 1239 MB of memory to 171 MB, with identical output.
+- A file with less than about 5 % of sound is reported as "is silent": cut it by hand first.
 
 ## Questions for Chantada
 
