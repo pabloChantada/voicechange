@@ -24,6 +24,7 @@ Your microphone and output device must be set to **48 000 Hz** in Windows sound 
 ```
 uv run voicechange devices                                  # list devices (index and API)
 uv run voicechange run -i 3 -o 7 --preset robot             # real time; keys 1-9 switch preset, 0 off, q quit
+uv run voicechange ui                                       # window (see below)
 uv run voicechange bench                                    # speed of each preset
 uv run voicechange process in.wav out.wav --preset grave    # a file with a DSP preset
 uv run voicechange process in.wav out.wav -m models/ahri/ahri.pth --pitch 4   # a file with an RVC model
@@ -32,6 +33,20 @@ uv run voicechange process in.wav out.wav -m models/ahri/ahri.pth --pitch 4   # 
 DSP presets: `ardilla`, `grave`, `radio`, `robot` (in `presets/`, YAML).
 
 RVC models (`.pth` + optional `.index`, trained with [Applio](https://github.com/IAHispano/Applio)) go in `models/`. If there is a single `.index` next to the `.pth` it is used automatically. Useful options: `--pitch` (semitones; e.g. +12 for a male voice into a female model), `--index-rate` (0-1), `--protect` (0-0.5), `--device cpu`.
+
+### Window
+
+```
+uv run voicechange ui
+```
+
+1. Choose the microphone, the output (`CABLE Input` for Discord) and a voice: a preset or a model from `models/`.
+2. Press **Start audio**. A model takes a few seconds to load; nobody hears you until it is ready.
+3. The bar at the top says what others hear: green = the voice, red = **your real voice** (effect off), orange = the voice is failing and those parts are silent, grey = nothing.
+
+Your choices are remembered in `%APPDATA%\voicechange\settings.json`. To see a device connected later, open the window again.
+
+**Global key** (optional, none by default) turns the effect on and off from any program: *Press to switch* or *Hold to talk*. voicechange only reads whether that key is down, but how game anti-cheats react has not been checked: leave it at `(none)` if in doubt. With an RVC model selected, the GPU also works while the effect is off, so that the voice is ready at once.
 
 **Discord:** choose `CABLE Input` as the voicechange output device, and `CABLE Output` as the microphone in Discord.
 
