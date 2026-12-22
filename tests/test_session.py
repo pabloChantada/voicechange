@@ -118,6 +118,21 @@ def test_find_index_prefers_the_one_with_the_name_of_the_model(tmp_path):
     assert find_index(tmp_path / "other.pth") is None  # two candidates: none is taken
 
 
+def test_find_index_never_takes_the_one_of_another_model(tmp_path):
+    for name in ("goku.pth", "v.pth", "v.index"):
+        (tmp_path / name).touch()
+    assert find_index(tmp_path / "goku.pth") is None
+    (tmp_path / "mv_200e.pth").touch()
+    (tmp_path / "mv.index").touch()  # as Applio names them
+    assert find_index(tmp_path / "mv_200e.pth") == tmp_path / "mv.index"
+
+
+def test_find_index_for_one_epoch_of_a_training(tmp_path):
+    for name in ("v_e0010.pth", "v_e0020.pth", "v.index"):
+        (tmp_path / name).touch()
+    assert find_index(tmp_path / "v_e0010.pth") == tmp_path / "v.index"
+
+
 def test_find_index_takes_the_only_one(tmp_path):
     (tmp_path / "added_IVF.index").touch()
     assert find_index(tmp_path / "ahri.pth") == tmp_path / "added_IVF.index"

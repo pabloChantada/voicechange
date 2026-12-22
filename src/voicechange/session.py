@@ -43,11 +43,15 @@ def list_models(directory: Path) -> list[str]:
 
 
 def find_index(model_path: Path) -> Path | None:
-    """The .index next to the .pth: the one with its name, or else the only one."""
+    """The .index next to the .pth: the one with its name, or else the only one.
+
+    Never the one of another model: those that have a .pth with their name do not count.
+    """
     same_name = model_path.with_suffix(".index")
     if same_name.is_file():
         return same_name
-    candidates = sorted(model_path.parent.glob("*.index"))
+    found = model_path.parent.glob("*.index")
+    candidates = [p for p in found if not p.with_suffix(".pth").exists()]
     return candidates[0] if len(candidates) == 1 else None
 
 
