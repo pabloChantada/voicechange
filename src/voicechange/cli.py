@@ -685,6 +685,8 @@ def train(
         device=device,
     )
     line = _StatusLine()
+    go_on = "To go on from the last save, repeat the command with --resume"
+    go_on += " and without --overwrite." if overwrite else "."
     stop = [False]
 
     def on_ctrl_c(signum, frame) -> None:
@@ -703,11 +705,9 @@ def train(
                 should_stop=lambda: stop[0],
             ),
         )
-    except Stopped:
-        line.message("Stopped before the first step: there was nothing to save.")
-        raise typer.Exit(code=1) from None
-    except KeyboardInterrupt:
-        line.message("Stopped at once. What was saved before is intact: use --resume to go on.")
+    except Stopped as exc:
+        how = "Stopped at once" if exc.at_once else "Stopped before training anything new"
+        line.message(f"{how}. {go_on if exc.can_resume else 'Nothing new was saved.'}")
         raise typer.Exit(code=1) from None
     except TrainingError as exc:
         line.close()
@@ -720,7 +720,7 @@ def train(
     )
     line.message(f"Listen to the samples in {result.samples}.")
     if not result.finished:
-        line.message("To go on, repeat the command with --resume.")
+        line.message(go_on)
 
 
 class _StatusLine:

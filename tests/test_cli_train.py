@@ -92,7 +92,24 @@ def test_second_ctrl_c_stops_at_once(root, monkeypatch):
     result = invoke(root, *CPU)
     assert result.exit_code == 1
     assert "Stopped at once" in result.output
+    assert "--resume" not in result.output  # there is nothing to go on with
     assert not (root / "models/v.pth").exists()
+
+
+def test_second_ctrl_c_with_something_saved_says_how_to_go_on(root, monkeypatch):
+    assert invoke(root, *CPU, "--epochs", "1").exit_code == 0
+    interrupt_at(monkeypatch, (2,))
+    monkeypatch.setattr(run, "model_bytes", lambda *a: signal.raise_signal(signal.SIGINT))
+    result = invoke(root, "--device", "cpu", "--epochs", "2", "--resume")
+    assert result.exit_code == 1
+    assert "Stopped at once" in result.output and "--resume" in result.output
+
+
+def test_after_overwrite_it_says_to_take_it_off(root, monkeypatch):
+    assert invoke(root, *CPU, "--epochs", "1").exit_code == 0
+    interrupt_at(monkeypatch, (1,))
+    result = invoke(root, *CPU, "--overwrite")
+    assert result.exit_code == 0 and "without --overwrite" in result.output
 
 
 def test_without_a_gpu_it_says_how_to_use_the_cpu(root, monkeypatch):

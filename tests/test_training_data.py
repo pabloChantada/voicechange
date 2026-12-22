@@ -92,6 +92,16 @@ def test_a_silent_part_of_a_clip_is_not_amplified(tmp_path):
     assert all(np.abs(s).max() > 0.5 for s in clips.slices)
 
 
+def test_a_clip_that_starts_with_a_long_silence(tmp_path):
+    (tmp_path / "c").mkdir()
+    audio = np.concatenate([np.zeros(11 * SR), make_harmonic(150, 12.0)[:, 0]])
+    sf.write(tmp_path / "c" / "a.wav", audio, SR)
+    clips = load_clips(tmp_path / "c", lambda m: None)
+    for piece in (*clips.slices, clips.reference):
+        assert np.isfinite(piece).all() and np.abs(piece).max() > 0.5
+    assert np.sqrt(np.mean(clips.reference[: SR // 10] ** 2)) > 0.05  # it starts with the voice
+
+
 def test_not_enough_audio(tmp_path):
     with pytest.raises(TrainingError, match="only 4.0 s"):
         load_clips(write_clips(tmp_path / "a", (4.0,)), lambda m: None)
@@ -163,6 +173,56 @@ def test_item_is_aligned_like_applio():
     item = make_item(np.ones(3 * SR, np.float32), np.ones((149, 768)), np.full(301, 200.0), HYPER)
     assert item.frames == len(item.pitch) == len(item.pitchf) == 298
     assert item.pitch.dtype == torch.int64
+
+
+def test_item_keeps_every_value_in_its_place():
+    n = 3 * SR
+    audio = np.random.default_rng(0).standard_normal(n).astype(np.float32)
+    phone = np.repeat(np.arange(149.0)[:, None], 768, axis=1)
+    f0 = np.linspace(60, 900, 301)
+    f0[100:120] = 0
+    item = make_item(audio, phone, f0, HYPER)
+    assert item.phone[:, 0].tolist() == [i // 2 for i in range(298)]
+    assert item.pitchf.numpy() == pytest.approx(f0[:298])
+    mel = 1127 * np.log(1 + f0[:298] / 700)
+    low, high = (1127 * np.log(1 + f / 700) for f in (50, 1100))
+    expected = np.rint(np.clip((mel - low) * 254 / (high - low) + 1, 1, 255))
+    assert item.pitch.numpy() == pytest.approx(expected)
+    assert np.array_equal(item.audio.numpy(), audio)
+
+    _, _, _, _, spec, _, wave, _, _ = collate([item], HYPER, CPU)
+    assert np.array_equal(wave[0, 0].numpy(), audio[: 298 * 480])
+    # Frame 100 of the spectrogram is centred in its 480 samples.
+    window = np.hanning(2049)[:2048]
+    start = 100 * 480 - (2048 - 480) // 2
+    frame = np.abs(np.fft.rfft(audio[start : start + 2048] * window))
+    assert spec[0, :, 100].numpy() == pytest.approx(frame, rel=0.02, abs=0.02)
+
+
+def test_the_fixed_values_are_those_of_applio():
+    """rvc/configs/48000.json: with others the base networks do not fit or learn worse."""
+    h = Hyper()
+    assert (h.learning_rate, h.betas, h.eps, h.lr_decay) == (1e-4, (0.8, 0.99), 1e-9, 0.999875)
+    assert (h.segment_size, h.c_mel, h.c_kl, h.seed) == (17280, 45, 1.0, 1234)
+    assert (h.sample_rate, h.filter_length, h.hop_length, h.win_length) == (48000, 2048, 480, 2048)
+    assert (h.n_mel_channels, h.mel_fmin, h.mel_fmax) == (128, 0.0, None)
+    assert h.model == {
+        "inter_channels": 192,
+        "hidden_channels": 192,
+        "filter_channels": 768,
+        "n_heads": 2,
+        "n_layers": 6,
+        "kernel_size": 3,
+        "p_dropout": 0,
+        "resblock": "1",
+        "resblock_kernel_sizes": [3, 7, 11],
+        "resblock_dilation_sizes": [[1, 3, 5], [1, 3, 5], [1, 3, 5]],
+        "upsample_rates": [12, 10, 2, 2],
+        "upsample_initial_channel": 512,
+        "upsample_kernel_sizes": [24, 20, 4, 4],
+        "spk_embed_dim": 1,  # one voice; Applio puts here the number of voices too
+        "gin_channels": 256,
+    }
 
 
 # -- batches -------------------------------------------------------------------------------

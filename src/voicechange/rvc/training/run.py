@@ -28,8 +28,14 @@ from voicechange.rvc.training.config import (
     check_name,
 )
 from voicechange.rvc.training.export import index_bytes, model_bytes
-from voicechange.rvc.training.features import Dataset, Extractors, build_dataset, rvc_extractors
-from voicechange.rvc.training.files import write_atomic, write_bytes
+from voicechange.rvc.training.features import (
+    Dataset,
+    Extractors,
+    build_dataset,
+    free_memory,
+    rvc_extractors,
+)
+from voicechange.rvc.training.files import exclusive, interrupted, write_atomic, write_bytes
 from voicechange.rvc.training.trainer import Progress, Trainer
 from voicechange.rvc.weights import MODELS_DIR, TRAINING_WEIGHTS, missing, sha256_of
 
@@ -70,13 +76,30 @@ def train(
     models_dir: Path = MODELS_DIR,
     out_dir: Path = OUT_DIR,
 ) -> Result:
-    """Raises TrainingError, or Stopped if it was stopped before there was anything to save."""
+    """Raises TrainingError, or Stopped if it was stopped and nothing new was saved."""
     run = _Run(settings, hooks or Hooks(), parts or Parts(), models_dir, out_dir)
     try:
-        return run.start()
+        return _start(run)
+    except Stopped as exc:
+        exc.can_resume = run.can_resume
+        raise
+    except (KeyboardInterrupt, Exception) as exc:
+        if interrupted(exc):
+            raise Stopped(at_once=True, can_resume=run.can_resume) from exc
+        raise
+
+
+def _start(run: _Run) -> Result:
+    try:
+        with exclusive(run.paths.lock):
+            return run.start()
+    except BlockingIOError:
+        raise TrainingError(
+            f"{run.paths.name} is already being trained in another window"
+        ) from None
     except torch.OutOfMemoryError:
         raise TrainingError(run.out_of_memory()) from None
-    except (WeightsMissingError, ModelError) as exc:
+    except (WeightsMissingError, ModelError, OSError) as exc:
         raise TrainingError(str(exc)) from exc
 
 
@@ -88,7 +111,10 @@ class _Run:
         self.models_dir = models_dir
         self.paths = Paths(check_name(settings.name), models_dir, out_dir)
         self.can_resume = False  # whether checkpoint.pt belongs to this training
-        self.exported: list[str] = []  # SHA-256 that models/NAME.pth may have
+        # SHA-256 that models/NAME.pth and models/NAME.index may have if they are ours.
+        self.exported: dict[str, list[str]] = {"model": [], "index": []}
+        self.saved_step: int | None = None  # of the last save of this run
+        self.published = False  # whether models/ has what was saved
         self.trainer: Trainer
         self.data: Dataset
         self.index = b""
@@ -130,13 +156,11 @@ class _Run:
             )
         self.hooks.notify("Building the index...")
         self.index = index_bytes(self.data.vectors)
-        self._write(self.paths.own_index, self.index)
         if self.hooks.should_stop():
             raise Stopped
 
         self.trainer = self._make_trainer(device, precision, state)
         del state
-        self._sample(self.data.reference.audio, "original")
         self.hooks.notify(
             f"Training on {device} with {precision}, batches of {s.batch_size}, "
             f"{s.epochs} epochs. Ctrl+C stops and saves."
@@ -152,11 +176,9 @@ class _Run:
             if not p.checkpoint.is_file():
                 raise TrainingError(f"nothing to resume: {p.checkpoint} does not exist")
             state = load_checkpoint(p.checkpoint)
-            self.exported = list(state["exported"])
-            if p.model.is_file() and sha256_of(p.model) not in self.exported:
-                raise TrainingError(
-                    f"{p.model} was not made by this training: move it to another folder first"
-                )
+            self.exported = {k: list(v) for k, v in state["exported"].items()}
+            self._check_ours(p.model, self.exported["model"], p.epoch_models())
+            self._check_ours(p.index, self.exported["index"], [])
             self.can_resume = True
             return state
         candidates = [p.model, p.index, p.checkpoint, *p.epoch_models()]
@@ -168,6 +190,22 @@ class _Run:
                 "or another --name"
             )
         return None
+
+    def _check_ours(self, path: Path, known: list[str], copies: list[Path]) -> None:
+        """Refuse to replace a file that is neither ours nor a copy of one of `copies`."""
+        try:
+            if not path.is_file() or (sha := sha256_of(path)) in known:
+                return
+            if any(sha256_of(copy) == sha for copy in copies):
+                known.append(sha)
+                return
+        except OSError as exc:
+            raise TrainingError(
+                f"cannot read {path} or its copies ({exc}). Is another program using them?"
+            ) from exc
+        raise TrainingError(
+            f"{path} was not made by this training: move it to another folder first"
+        )
 
     def _check_settings(self) -> None:
         s = self.settings
@@ -225,31 +263,42 @@ class _Run:
         first_step = trainer.step
 
         def on_epoch() -> None:
-            self._write_losses()
+            if self.can_resume or not s.overwrite:  # until the first save the old ones stay
+                self._write_losses()
             if trainer.epochs_done % s.save_every == 0 and trainer.epochs_done < s.epochs:
                 self._save(last=False)
 
         finished = trainer.run(s.epochs, self.hooks.should_stop, self.hooks.progress, on_epoch)
-        if not finished:
-            if trainer.step == first_step and not self.can_resume:
-                raise Stopped
-            self.hooks.notify("Stopping: saving...")
-        self._save(last=True)
+        if not finished and trainer.step == first_step:
+            raise Stopped
+        if trainer.step != self.saved_step:
+            if not finished:
+                self.hooks.notify("Stopping: saving...")
+            self._save(last=True)
+        elif not self.published:
+            self._publish(self._model(), last=True)
         p = self.paths
         return Result(finished, trainer.epochs_done, p.model, p.index, p.samples)
+
+    def _model(self) -> bytes:
+        t = self.trainer
+        return model_bytes(
+            t.net_g, t.hyper, self.paths.name, t.epochs_done, t.step, self.data.seconds
+        )
 
     def _save(self, last: bool) -> None:
         """Checkpoint first: if anything later fails, the training is not lost."""
         t, p = self.trainer, self.paths
-        model = model_bytes(t.net_g, t.hyper, p.name, t.epochs_done, t.step, self.data.seconds)
-        # A crash between the two files leaves the old model: both are this training's.
-        now = [sha256_of(p.model)] if p.model.is_file() else []
-        exported = [*now, hashlib.sha256(model).hexdigest()]
+        model = self._model()
+        # A crash before the models are replaced leaves the old ones: they are ours too.
+        for path, data, key in ((p.model, model, "model"), (p.index, self.index, "index")):
+            new = hashlib.sha256(data).hexdigest()
+            self.exported[key] = [*_sha_now(path, self.exported[key]), new]
         state = {
             "format": FORMAT,
             "settings": self.settings.kept(),
             "fingerprint": self.data.fingerprint,
-            "exported": exported,
+            "exported": self.exported,
             **t.state(),
         }
         try:
@@ -260,24 +309,36 @@ class _Run:
                 f"cannot save {p.checkpoint}: {exc}. {before}Is the disk full? "
                 "Each save needs about 1.5 GB free"
             ) from exc
-        if not self.can_resume:  # the first save: the training it replaces is gone now
-            for old in p.epoch_models():
+        first = not self.can_resume
+        self.can_resume, self.saved_step = True, t.step
+        if first:  # the training that this one replaces is gone now
+            for old in [*p.epoch_models(), *p.epoch_samples()]:
                 self._try(f"remove {old.name}", old.unlink)
-        self.can_resume = True
+            self._write_sample(self.data.reference.audio, "original")
+            if t.history:
+                self._write_losses()
 
-        complete = t.next_batch == 0
-        if complete and t.epochs_done:
+        if _sha_now(p.own_index, []) != self.exported["index"][-1:]:
+            self._try(f"write {p.own_index}", lambda: write_bytes(p.own_index, self.index))
+
+        name, complete = f"e{t.epochs_done:04d}", t.next_batch == 0
+        if complete:
             path = p.epoch_model(t.epochs_done)
             self._try(f"write {path}", lambda: write_bytes(path, model))
-            self._sample(t.sample(self.data.reference), f"e{t.epochs_done:04d}")
-        else:
-            self._sample(t.sample(self.data.reference), f"e{t.epochs_done:04d}_stopped")
-        if last:
-            self._write(p.model, model)
-            self._write(p.index, self.index)
-        else:
-            self._try(f"write {p.model}", lambda: write_bytes(p.model, model))
-            self._try(f"write {p.index}", lambda: write_bytes(p.index, self.index))
+        self._publish(model, last)
+        self._sample(name if complete else f"{name}_stopped")
+
+    def _publish(self, model: bytes, last: bool) -> None:
+        """The voice in models/. If it fails there may be another chance, except in the last."""
+        self.published = False
+        try:
+            self._write(self.paths.model, model)
+            self._write(self.paths.index, self.index)
+            self.published = True
+        except TrainingError as exc:
+            if last:
+                raise
+            self.hooks.notify(f"Warning: {exc}")
 
     # -- files ----------------------------------------------------------------------------
 
@@ -293,9 +354,22 @@ class _Run:
         try:
             action()
         except (OSError, RuntimeError) as exc:  # soundfile's errors are RuntimeError
+            if interrupted(exc):
+                raise
             self.hooks.notify(f"Warning: could not {what}: {exc}")
 
-    def _sample(self, audio: torch.Tensor, name: str) -> None:
+    def _sample(self, name: str) -> None:
+        """The voice as it is now. Whatever goes wrong here is no reason to stop training."""
+        made: list[torch.Tensor] = []
+        self._try(
+            f"make the sample {name}",
+            lambda: made.append(self.trainer.sample(self.data.reference)),
+        )
+        free_memory(self.trainer.device)
+        if made:
+            self._write_sample(made[0], name)
+
+    def _write_sample(self, audio: torch.Tensor, name: str) -> None:
         path = self.paths.samples / f"{name}.wav"
         self._try(f"write {path}", lambda: write_wav(path, audio.numpy().reshape(-1, 1)))
 
@@ -318,6 +392,14 @@ class _Run:
             tips.append("add --low-memory (slower)")
         how = "add --resume to go on from the last save" if self.can_resume else "start again"
         return f"the GPU ran out of memory. To fix it, {', '.join(tips)}. Then {how}"
+
+
+def _sha_now(path: Path, known: list[str]) -> list[str]:
+    """The SHA-256 of `path` as a list; if another program has it locked, the `known` ones."""
+    try:
+        return [sha256_of(path)] if path.is_file() else []
+    except OSError:
+        return known
 
 
 def _writer(text: io.StringIO) -> Callable[[Any], Any]:

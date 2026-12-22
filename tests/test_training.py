@@ -15,11 +15,27 @@ from voicechange.rvc.converter import FeatureIndex, VoiceConverter
 from voicechange.rvc.model import load_model
 from voicechange.rvc.training import files
 from voicechange.rvc.training import run as run_module
+from voicechange.rvc.training import trainer as trainer_module
+from voicechange.rvc.training.batches import collate
 from voicechange.rvc.training.config import Hyper, Stopped, TrainingError
 from voicechange.rvc.training.export import index_bytes
+from voicechange.rvc.training.files import exclusive, write_atomic
 from voicechange.rvc.training.run import Hooks, load_checkpoint
-from voicechange.rvc.training.trainer import make_discriminator, make_generator, pick_precision
+from voicechange.rvc.training.trainer import (
+    Trainer,
+    make_discriminator,
+    make_generator,
+    pick_precision,
+)
 from voicechange.session import find_index, list_models
+
+
+@pytest.fixture(scope="module", autouse=True)
+def warm_jit():
+    """torch.jit optimizes a function after its first calls, and then the last digits change."""
+    trainer = tiny_trainer(random_items(2))
+    trainer.run(epochs=3)
+    trainer.sample(trainer.items[0])
 
 
 @pytest.fixture
@@ -75,6 +91,91 @@ def test_sampling_does_not_change_the_training():
     sampled = tiny_trainer(items)  # sets the seed again
     sampled.run(epochs=2, on_epoch=lambda: sampled.sample(items[0]))
     assert same(expected, sampled.state())
+
+
+def test_each_part_of_the_step_gets_what_it_should(monkeypatch):
+    """The discriminator compares the same piece of audio, and is frozen in the second half."""
+    trainer = tiny_trainer(random_items(2))
+    batch = collate(trainer.items, trainer.hyper, trainer.device)
+    seen = {}
+    trainer.net_g.register_forward_hook(lambda m, i, out: seen.update(ids=out[1]))
+    trainer.net_d.register_forward_pre_hook(lambda m, args: seen.update(real=args[0]))
+    update, frozen = trainer._update, []
+
+    def spy(loss, net, optimizer):
+        frozen.append(not any(p.requires_grad for p in trainer.net_d.parameters()))
+        return update(loss, net, optimizer)
+
+    monkeypatch.setattr(trainer, "_update", spy)
+    torch.manual_seed(3)
+    trainer.train_step(batch)
+    assert frozen == [False, True]
+    assert all(p.requires_grad for p in trainer.net_d.parameters())
+    assert max(seen["ids"].tolist()) > 0
+    for row, start in enumerate(seen["ids"].tolist()):
+        expected = batch[6][row, :, start * 480 : start * 480 + trainer.hyper.segment_size]
+        assert torch.equal(seen["real"][row], expected)
+
+
+def test_the_weight_of_the_mel_loss_is_used():
+    items = random_items(2)
+    losses = []
+    for c_mel in (45, 90):
+        trainer = tiny_trainer(items, hyper=replace(fakes.HYPER, c_mel=c_mel))
+        losses.append(trainer.train_step(collate(items, trainer.hyper, trainer.device))["mel"])
+    assert losses[1] == pytest.approx(2 * losses[0])
+
+
+def test_both_learning_rates_go_down():
+    trainer = tiny_trainer(random_items(2))
+    trainer.run(epochs=2)
+    for optimizer in (trainer.optim_g, trainer.optim_d):
+        assert optimizer.param_groups[0]["lr"] == pytest.approx(1e-4 * 0.999875**2, rel=1e-9)
+
+
+def test_low_memory_gives_the_same_and_uses_checkpoints(monkeypatch):
+    from voicechange.rvc.vendor.algorithm import discriminators
+    from voicechange.rvc.vendor.algorithm.generators import hifigan_nsf
+
+    used = []
+    for module in (discriminators, hifigan_nsf):
+        monkeypatch.setattr(
+            module,
+            "checkpoint",
+            lambda *a, real=module.checkpoint, name=module.__name__, **k: (
+                used.append(name) or real(*a, **k)
+            ),
+        )
+    items, results = random_items(2), []
+    for low_memory in (False, True):
+        used.clear()
+        torch.manual_seed(0)
+        nets = make_generator(fakes.HYPER, low_memory), make_discriminator(low_memory)
+        trainer = Trainer(*nets, items, fakes.HYPER, 2, torch.device("cpu"))
+        losses = trainer.train_step(collate(items, fakes.HYPER, trainer.device))
+        results.append((losses, trainer.net_g.state_dict()))
+        assert len(set(used)) == (2 if low_memory else 0)
+    assert results[0][0] == pytest.approx(results[1][0], rel=1e-5)
+    for name, value in results[0][1].items():
+        assert torch.allclose(value, results[1][1][name], atol=1e-6), name
+
+
+def test_with_bf16_the_losses_are_computed_in_fp32(monkeypatch):
+    seen = {}
+    real = {name: getattr(trainer_module, name) for name in ("kl_loss", "feature_loss")}
+
+    def spy(name):
+        def loss(*args):
+            seen[name] = torch.utils._pytree.tree_leaves(args)
+            return real[name](*args)
+
+        return loss
+
+    for name in real:
+        monkeypatch.setattr(trainer_module, name, spy(name))
+    tiny_trainer(random_items(2), precision="bf16").run(epochs=1)
+    assert len(seen) == 2
+    assert all(t.dtype == torch.float32 for tensors in seen.values() for t in tensors)
 
 
 def test_bf16_gives_almost_the_same_losses():
@@ -152,16 +253,21 @@ def test_resume_needs_a_good_checkpoint(root):
     with pytest.raises(TrainingError, match="nothing to resume"):
         run_train(root, resume=True)
     path = root / "models/training/v/checkpoint.pt"
-    path.parent.mkdir(parents=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b"not a checkpoint")
     with pytest.raises(TrainingError, match="cannot be read"):
         run_train(root, resume=True)
 
 
 def test_stopping_before_the_first_step_saves_nothing(root):
-    with pytest.raises(Stopped):
+    with pytest.raises(Stopped) as stopped:
         run_train(root, stop_after(0))
+    assert (stopped.value.at_once, stopped.value.can_resume) == (False, False)
     assert not (root / "models/training/v/checkpoint.pt").exists()
+    run_train(root, epochs=1)
+    with pytest.raises(Stopped) as stopped:
+        run_train(root, stop_after(0), epochs=2, resume=True)
+    assert stopped.value.can_resume
 
 
 # -- the files -----------------------------------------------------------------------------
@@ -266,6 +372,115 @@ def test_a_file_open_in_another_program_is_retried(tmp_path, monkeypatch):
     assert (tmp_path / "x").read_bytes() == b"data"
 
 
+def test_a_file_is_on_the_disk_before_it_replaces_the_old_one(tmp_path, monkeypatch):
+    order = []
+    for name in ("fsync", "replace"):
+        real = getattr(files.os, name)
+        monkeypatch.setattr(files.os, name, lambda *a, r=real, n=name: order.append(n) or r(*a))
+    files.write_bytes(tmp_path / "x", b"data")
+    assert order == ["fsync", "replace"]
+
+
+def test_ctrl_c_inside_torch_save_is_not_a_full_disk(tmp_path):
+    """PyTorch turns it into a RuntimeError when it happens while it writes."""
+    path = tmp_path / "x.pt"
+    path.write_bytes(b"old")
+
+    class Interrupted:
+        def __init__(self, f):
+            self.f, self.writes = f, 0
+
+        def write(self, data):
+            self.writes += 1
+            if self.writes == 3:
+                raise KeyboardInterrupt
+            return self.f.write(data)
+
+        def flush(self):
+            self.f.flush()
+
+    with pytest.raises(KeyboardInterrupt):
+        write_atomic(path, lambda f: torch.save({"a": torch.zeros(10**6)}, Interrupted(f)))
+    assert path.read_bytes() == b"old" and len(list(tmp_path.iterdir())) == 1
+
+
+@pytest.mark.parametrize("saved", [False, True])
+def test_ctrl_c_that_became_another_error(root, monkeypatch, saved):
+    if saved:
+        run_train(root, epochs=1)
+
+    def save(*args):
+        try:
+            raise KeyboardInterrupt
+        except KeyboardInterrupt:
+            raise RuntimeError("PytorchStreamWriter failed") from None
+
+    monkeypatch.setattr(run_module, "model_bytes", save)
+    with pytest.raises(Stopped) as stopped:
+        run_train(root, epochs=2, resume=saved)
+    assert (stopped.value.at_once, stopped.value.can_resume) == (True, saved)
+
+
+def test_a_model_open_in_another_program_does_not_lose_the_training(root, monkeypatch):
+    run_train(root, epochs=1)
+    real, calls = run_module.sha256_of, [0]
+
+    def locked(path):
+        calls[0] += 1
+        if calls[0] > 2:  # the checks before starting could read it
+            raise PermissionError(errno.EACCES, "in use")
+        return real(path)
+
+    monkeypatch.setattr(run_module, "sha256_of", locked)
+    assert run_train(root, epochs=3, save_every=1, resume=True).finished
+    monkeypatch.undo()
+    assert run_train(root, epochs=4, resume=True).finished
+
+    monkeypatch.setattr(run_module, "sha256_of", full_disk)
+    with pytest.raises(TrainingError, match="cannot read .*v.pth"):
+        run_train(root, epochs=5, resume=True)
+
+
+@pytest.mark.parametrize(
+    "error", [torch.cuda.OutOfMemoryError("CUDA out of memory"), RuntimeError("cuFFT error")]
+)
+def test_a_sample_that_fails_does_not_stop_the_training(root, monkeypatch, error):
+    def sample(self, item):
+        assert (root / "models/v.pth").is_file() and (root / "models/v.index").is_file()
+        raise error
+
+    monkeypatch.setattr(Trainer, "sample", sample)
+    said = []
+    assert run_train(root, Hooks(notify=said.append), epochs=2, save_every=1).finished
+    assert sum("could not make the sample" in m for m in said) == 2
+
+
+def test_a_locked_model_is_told_at_the_end(root, monkeypatch):
+    real = run_module.write_bytes
+
+    def write(path, data):
+        if path.name == "v.pth":
+            raise PermissionError(errno.EACCES, "in use")
+        real(path, data)
+
+    monkeypatch.setattr(run_module, "write_bytes", write)
+    # Ctrl+C just after the save of the first epoch: it is not saved twice, but it tells.
+    with pytest.raises(TrainingError, match="cannot write .*v.pth.*--resume"):
+        run_train(root, stop_after(4), epochs=5, save_every=1)
+    monkeypatch.undo()
+    run_train(root, epochs=1, resume=True)
+    assert (root / "models/v.pth").is_file()
+
+
+def test_stopping_just_after_a_save_does_not_save_again(root, monkeypatch):
+    saves, real = [], torch.save
+    monkeypatch.setattr(torch, "save", lambda o, f: saves.append("net_d" in o) or real(o, f))
+    result = run_train(root, stop_after(4), epochs=5, save_every=1)
+    assert not result.finished and result.epochs == 1
+    assert sum(saves) == 1
+    assert result.model.is_file() and result.index.is_file()
+
+
 def test_samples_and_losses_that_cannot_be_written_do_not_stop_it(root, monkeypatch):
     monkeypatch.setattr(run_module, "write_wav", full_disk)
     (root / "models/training/v/losses.csv").mkdir(parents=True)
@@ -311,6 +526,103 @@ def test_resume_does_not_replace_a_model_of_someone_else(root):
         run_train(root, epochs=2, resume=True)
     (root / "models/v.pth").unlink()
     assert run_train(root, epochs=2, resume=True).finished
+
+
+def test_resume_does_not_replace_an_index_of_someone_else(root):
+    run_train(root, epochs=1)
+    (root / "models/v.pth").unlink()
+    (root / "models/v.index").write_bytes(b"another index")
+    with pytest.raises(TrainingError, match="v.index was not made by this training"):
+        run_train(root, epochs=2, resume=True)
+    assert (root / "models/v.index").read_bytes() == b"another index"
+
+
+def test_resume_after_choosing_the_model_of_an_earlier_epoch(root):
+    run_train(root, epochs=3, save_every=1)
+    chosen = root / "models/training/v/v_e0001.pth"
+    (root / "models/v.pth").write_bytes(chosen.read_bytes())
+    before = chosen.read_bytes()
+    assert run_train(root, epochs=4, resume=True).finished
+    assert chosen.read_bytes() == before != (root / "models/v.pth").read_bytes()
+
+
+def test_overwrite_interrupted_before_its_first_save_changes_nothing(root):
+    run_train(root, epochs=2, save_every=1)
+    before = {
+        p: p.read_bytes()
+        for p in root.rglob("*")
+        if p.is_file() and not {"cache", "clips"} & set(p.parts) and p.name != "lock"
+    }
+    write_clips(root / "clips", (4.0, 5.0, 3.5, 6.0))
+
+    def interrupt(event):
+        if event.epoch == 2:
+            raise KeyboardInterrupt
+
+    with pytest.raises(Stopped) as stopped:
+        run_train(root, Hooks(progress=interrupt), epochs=9, overwrite=True)
+    assert not stopped.value.can_resume
+    assert {p: p.read_bytes() for p in before} == before
+    write_clips(root / "clips")
+    (root / "clips/clip3.wav").unlink()
+    assert run_train(root, epochs=3, resume=True).finished
+
+
+def test_an_index_lost_in_a_crash_comes_back(root):
+    run_train(root, epochs=1)
+    index = root / "models/training/v/v.index"
+    good = index.read_bytes()
+    index.write_bytes(b"of the training that was replaced")
+    run_train(root, epochs=2, resume=True)
+    assert index.read_bytes() == good
+
+
+def test_overwrite_removes_only_its_old_samples(root):
+    run_train(root, stop_after(9), epochs=5, save_every=1)
+    samples = root / "out/training/v"
+    assert (samples / "e0002_stopped.wav").is_file()
+    for name in ("e0002 good.wav", "e2.wav", "notes.txt"):
+        (samples / name).write_bytes(b"mine")
+    run_train(root, epochs=1, overwrite=True)
+    assert sorted(p.name for p in samples.iterdir()) == [
+        "e0001.wav",
+        "e0002 good.wav",
+        "e2.wav",
+        "notes.txt",
+        "original.wav",
+    ]
+
+
+def test_two_trainings_cannot_use_the_same_name_at_once(root):
+    with exclusive(root / "models/training/v/lock"):
+        with pytest.raises(TrainingError, match="already being trained"):
+            run_train(root)
+    assert run_train(root, epochs=1).finished  # what is left of the lock does not matter
+
+
+class Malicious:
+    """Unpickled without `weights_only`, it writes a file."""
+
+    def __init__(self, target):
+        self.target = target
+
+    def __reduce__(self):
+        return (open, (str(self.target), "w"))
+
+
+def test_files_that_run_code_are_refused(root):
+    target = root / "hacked"
+    state = {"format": 1, "model": {}, "x": Malicious(target)}
+    for path in ("training/v/checkpoint.pt", "pretrained_v2/f0G48k.pth"):
+        path = root / "models" / path
+        path.parent.mkdir(parents=True)
+        torch.save(state, path)
+    (root / "models/pretrained_v2/f0D48k.pth").write_bytes(b"x")
+    with pytest.raises(TrainingError, match="cannot be read"):
+        run_train(root, resume=True)
+    with pytest.raises(TrainingError, match="damaged"):
+        run_train(root, from_scratch=False, overwrite=True)
+    assert not target.exists()
 
 
 # -- before starting -------------------------------------------------------------------------

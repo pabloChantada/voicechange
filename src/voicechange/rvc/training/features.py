@@ -5,6 +5,7 @@ Follows Applio's rvc/train/extract/extract.py and `get_audio_text_pair` in data_
 
 from __future__ import annotations
 
+import gc
 import hashlib
 import zipfile
 from collections.abc import Callable
@@ -50,6 +51,13 @@ class Dataset:
 
 def rvc_extractors(device: torch.device, models_dir: Path) -> tuple[Embedder, PitchEstimator]:
     return ContentVec(device, models_dir), Rmvpe(device, models_dir)
+
+
+def free_memory(device: torch.device) -> None:
+    """Give back to the GPU what nothing uses now."""
+    gc.collect()  # networks have cycles: without this their memory would stay taken
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
 
 
 def _key(audio: np.ndarray) -> str:
@@ -118,8 +126,7 @@ def build_dataset(
                 raise TrainingError(f"cannot write {paths[i]}: {exc}") from exc
         progress(len(todo), len(todo))
         del embedder, pitch_estimator
-        if device.type == "cuda":
-            torch.cuda.empty_cache()
+        free_memory(device)
 
     *voiced, (mute_phone, mute_f0), reference = found
     items, too_short = [], 0

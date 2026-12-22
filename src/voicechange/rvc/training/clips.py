@@ -87,8 +87,9 @@ def load_clips(clips_dir: Path, notify: Callable[[str], None]) -> Clips:
                 notify(f"Skipped a silent part of {path.name}.")
                 continue
             slices.append(normalize(piece).astype(np.float32))
-        if len(reference) < REFERENCE_S * SAMPLERATE and len(audio) > len(reference):
-            reference = audio[: int(REFERENCE_S * SAMPLERATE)]
+        sound = audio[np.argmax(np.abs(audio) >= SILENCE_PEAK) :]  # from the first sound on
+        if len(reference) < REFERENCE_S * SAMPLERATE and len(sound) > len(reference):
+            reference = sound[: int(REFERENCE_S * SAMPLERATE)]
 
     seconds = samples / SAMPLERATE
     if not files:

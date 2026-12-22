@@ -16,7 +16,12 @@ class TrainingError(RuntimeError):
 
 
 class Stopped(Exception):
-    """The user asked to stop before there was anything to save."""
+    """The user stopped it and nothing new was saved."""
+
+    def __init__(self, at_once: bool = False, can_resume: bool = False) -> None:
+        super().__init__("stopped")
+        self.at_once = at_once  # the second Ctrl+C
+        self.can_resume = can_resume  # an earlier save of this training is there
 
 
 @dataclass(frozen=True)
@@ -135,15 +140,25 @@ class Paths:
     def samples(self) -> Path:
         return self.out_dir / "training" / self.name
 
+    @property
+    def lock(self) -> Path:
+        return self.folder / "lock"
+
     def epoch_model(self, epoch: int) -> Path:
         return self.folder / f"{self.name}_e{epoch:04d}.pth"
 
     def epoch_models(self) -> list[Path]:
         """The models of single epochs that a training with this name left."""
-        pattern = re.compile(re.escape(self.name) + r"_e\d{4,}\.pth")
-        if not self.folder.is_dir():
-            return []
-        return sorted(p for p in self.folder.iterdir() if pattern.fullmatch(p.name))
+        return _matching(self.folder, re.escape(self.name) + r"_e\d{4,}\.pth")
+
+    def epoch_samples(self) -> list[Path]:
+        return _matching(self.samples, r"e\d{4,}(_stopped)?\.wav")
+
+
+def _matching(folder: Path, pattern: str) -> list[Path]:
+    if not folder.is_dir():
+        return []
+    return sorted(p for p in folder.iterdir() if re.fullmatch(pattern, p.name))
 
 
 def check_name(name: str) -> str:

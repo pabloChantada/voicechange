@@ -123,8 +123,8 @@ class Trainer:
         norm = grad_norm(net.parameters())
         if not (math.isfinite(loss.item()) and math.isfinite(norm)):
             raise TrainingError(
-                f"the training became unstable at step {self.step + 1} (invalid numbers). "
-                "What was saved before is intact. Try --precision fp32, and check the clips"
+                f"the training became unstable at step {self.step + 1} (invalid numbers) and "
+                "stopped without saving it. Try --precision fp32, and check the clips"
             )
         optimizer.step()
         return norm
