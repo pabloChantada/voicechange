@@ -1,4 +1,4 @@
-"""Command-line interface: `voicechange devices | run | latency | process | bench | rvc`."""
+"""Command-line interface: `voicechange devices | run | ui | latency | process | bench | rvc`."""
 
 from __future__ import annotations
 
@@ -263,6 +263,19 @@ def _rvc_stats(rvc) -> str:
     if stats.underruns or stats.worst_ms > margin:
         text += " The GPU was late at times: raise --margin-ms (or --block-ms)."
     return text
+
+
+@app.command()
+def ui() -> None:
+    """Open the window: devices, voices, on/off, global key. Remembers your choices."""
+    try:
+        from voicechange.ui.window import run as run_window
+    except ImportError as exc:
+        _fail(f"the window needs Tkinter, which this Python does not have ({exc}).")
+    try:
+        run_window()
+    except RuntimeError as exc:
+        _fail(f"could not open the window: {exc}")
 
 
 @app.command()

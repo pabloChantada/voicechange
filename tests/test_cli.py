@@ -510,3 +510,20 @@ def test_run_tells_a_permanent_failure_after_a_passing_one(capsys):
     lines = [line for line in capsys.readouterr().out.splitlines() if "is failing" in line]
     assert ["OOM" in line for line in lines] == [True, True, False]
     assert "device lost" in lines[-1]
+
+
+def test_ui_without_tk_is_explained(monkeypatch):
+    monkeypatch.setitem(sys.modules, "voicechange.ui.window", None)
+    result = runner.invoke(cli.app, ["ui"])
+    assert result.exit_code == 1 and "Tkinter" in result.output
+
+
+def test_ui_without_a_screen_is_explained(monkeypatch):
+    from types import SimpleNamespace
+
+    def run():
+        raise RuntimeError("no display name")
+
+    monkeypatch.setitem(sys.modules, "voicechange.ui.window", SimpleNamespace(run=run))
+    result = runner.invoke(cli.app, ["ui"])
+    assert result.exit_code == 1 and "no display name" in result.output
