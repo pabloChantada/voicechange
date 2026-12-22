@@ -37,7 +37,12 @@ def pick_device(requested: str | None = None) -> torch.device:
     """`None`/"auto": CUDA if available, else CPU."""
     if requested in (None, "auto"):
         return torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    device = torch.device(requested)
+    try:
+        device = torch.device(requested)
+    except RuntimeError:
+        device = None
+    if device is None or device.type not in ("cuda", "cpu"):
+        raise ModelError(f"{requested!r} is not a device: use auto, cuda or cpu")
     if device.type == "cuda" and not torch.cuda.is_available():
         raise ModelError("CUDA was requested but no CUDA GPU is available")
     return device
