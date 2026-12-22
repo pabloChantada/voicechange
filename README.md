@@ -32,7 +32,7 @@ uv run voicechange process in.wav out.wav -m models/ahri/ahri.pth --pitch 4   # 
 
 DSP presets: `ardilla`, `grave`, `radio`, `robot` (in `presets/`, YAML).
 
-RVC models (`.pth` + optional `.index`, trained with [Applio](https://github.com/IAHispano/Applio)) go in `models/`. If there is a single `.index` next to the `.pth` it is used automatically. Useful options: `--pitch` (semitones; e.g. +12 for a male voice into a female model), `--index-rate` (0-1), `--protect` (0-0.5), `--device cpu`.
+RVC models (`.pth` + optional `.index`, [trained here](#train-a-character-voice) or with [Applio](https://github.com/IAHispano/Applio)) go in `models/`. The `.index` with the same name as the `.pth`, or the only one next to it, is used automatically. Useful options: `--pitch` (semitones; e.g. +12 for a male voice into a female model), `--index-rate` (0-1), `--protect` (0-0.5), `--device cpu`.
 
 ### Window
 
@@ -54,7 +54,7 @@ Models trained on game audio are for private use among friends only: never uploa
 
 ## Train a character voice
 
-Training is done in [Applio](https://github.com/IAHispano/Applio); voicechange prepares the audio and uses the result. You need a folder with audio **you already have** of one character: voicechange does not download or extract anything.
+You need an NVIDIA GPU and a folder with audio **you already have** of one character: voicechange does not download or extract it. 10-30 minutes of clean voice is a good amount; below 5 it warns you.
 
 **1. Prepare the clips**
 
@@ -72,22 +72,38 @@ To repeat with other limits, add `--overwrite`. It only removes what the earlier
 
 **Listen to `clips/` before training.** The detection makes mistakes: in our synthetic tests it caught nearly all music and noise only when the voice was at most 10 dB louder, and **never** caught a short effect over the voice ([ADR 0007](docs/decisions/0007-training-audio.md) has the numbers). Limits can be changed (`--help`): for example, `--max-steady 0.4` if a low voice is rejected as music.
 
-**2. Train in Applio** (names can change between versions; its documentation has the details)
-
-1. In the *Train* tab, give the model a name and choose the `clips` folder as the dataset.
-2. Preprocess. The clips are already clean of silences; no noise reduction is needed.
-3. Extract the features with `rmvpe` for pitch and **`contentvec`** as the embedder: voicechange only has that one, and a model trained with another will sound wrong.
-4. Train from the pretrained base models, and generate the index.
-5. Listen to several checkpoints: more epochs are not always better.
-
-**3. Use it here.** Copy the exported `.pth` and its `.index` to a folder in `models/`, such as `models/character/`:
+**2. Train**
 
 ```
-uv run voicechange process in.wav out/test.wav -m models/character/character.pth --pitch 4
-uv run voicechange run -i 3 -o 7 -m models/character/character.pth --pitch 4
+uv run voicechange rvc download --training                      # once: the base models
+uv run voicechange train out/character/clips --name character
 ```
 
-**4. Share it with friends, in private.** Send the `.pth` and the `.index` directly to the person: a private message or a file shared only with their account, not a link that anyone can open. They copy them to their `models/` folder.
+> Not tried on a real GPU yet: quality, time and memory are unknown. Start with your own voice.
+
+It analyses the clips (only the first time), trains 200 epochs and shows one line with the losses and the time left. Close games first. Every 10 epochs it saves:
+
+- `out/training/character/`: one of your clips spoken by the model, next to `original.wav`. **Listen to them**: more epochs are not always better.
+- `models/training/character/character_e0010.pth`...: the voice at that epoch.
+- `models/character.pth` and `character.index`: the latest voice, ready to use.
+
+| To... | Do |
+|---|---|
+| Stop | **Ctrl+C once** and wait: it saves. A second Ctrl+C stops at once and loses what came after the last save |
+| Go on, or train more | Same command with `--resume` (and `--epochs 300`, for example) |
+| Fix "not enough GPU memory" | `--batch-size 2`, or `--low-memory` (slower) |
+| Start again with the same name | `--overwrite`: it replaces the earlier voice |
+
+If you change the clips, `--resume` refuses: use another name or `--overwrite`. To keep an earlier epoch as the final voice, copy its `.pth` over `models/character.pth`. When you are happy, you can delete `models/training/character/`, which takes a lot of space.
+
+**3. Use it**
+
+```
+uv run voicechange process in.wav out/test.wav -m models/character.pth --pitch 4
+uv run voicechange run -i 3 -o 7 -m models/character.pth --pitch 4
+```
+
+**4. Share it with friends, in private.** Send the `.pth` and the `.index` directly to the person: a private message or a file shared only with their account, not a link that anyone can open. They copy both to their `models/` folder.
 
 - **Never publish** a model trained on game audio, or its clips: no repo, release, model site or public server. The audio belongs to the game's owner and the voice to a real actor.
 - Ask your friends not to pass it on.

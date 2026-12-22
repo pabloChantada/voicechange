@@ -2,6 +2,7 @@
 
 - **Status:** proposed (2026-12-22), waiting for Chantada
 - **Milestone:** M5
+- **Training itself:** ADR 0008
 
 ## Context
 

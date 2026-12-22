@@ -22,6 +22,8 @@ uv run voicechange run -i N -o M --preset robot   # tiempo real; teclas 1-9 pres
 uv run voicechange bench                       # rendimiento por preset
 uv run voicechange rvc download                # pesos base de RVC (ContentVec, RMVPE) en models/
 uv run voicechange process in.wav out/x.wav -m models/<m>.pth --pitch N   # voz de personaje (RVC)
+uv run voicechange rvc download --training     # pesos base para entrenar
+uv run voicechange train out/<p>/clips --name <p>   # entrenar una voz (RVC); --resume para seguir
 ```
 
 ## Reglas de arquitectura (no negociables)
