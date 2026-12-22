@@ -11,7 +11,7 @@ import pytest
 
 try:
     from voicechange.audio import engine as engine_module
-    from voicechange.audio.engine import AudioEngine
+    from voicechange.audio.engine import FADE, AudioEngine
 except ModuleNotFoundError as exc:
     if exc.name != "voicechange.audio.engine":
         raise
@@ -188,8 +188,61 @@ def test_bypass_lets_the_voice_through_but_keeps_feeding_the_effect(sine):
     indata = sine(440, 512 / 48_000)
     np.testing.assert_array_equal(call(engine, indata), 2 * indata)
     engine.bypass = True
+    np.testing.assert_array_equal(call(engine, indata)[FADE:], indata[FADE:])
     np.testing.assert_array_equal(call(engine, indata), indata)
-    assert engine.effect.blocks == 2  # an RVC voice is ready the moment bypass ends
+    assert engine.effect.blocks == 3  # an RVC voice is ready the moment bypass ends
+
+
+class Constant:
+    """An effect whose output has nothing to do with the input."""
+
+    def __init__(self, value):
+        self.value = value
+
+    def process(self, block):
+        return np.full_like(block, self.value)
+
+
+@pytest.mark.parametrize("frames", [1, 100, 256, 512, 1024])
+def test_switching_the_effect_on_and_off_does_not_click(frames):
+    engine = make_engine()
+    engine.effect = Constant(-0.5)
+    indata = np.full((frames, 1), 0.5, dtype=np.float32)  # the real voice: as far as it gets
+    blocks = 2000 // frames + 1
+    out = [call(engine, indata) for _ in range(blocks)]
+    for engine.bypass in (True, False):
+        out += [call(engine, indata) for _ in range(blocks)]
+    y = np.concatenate(out)[:, 0]
+    assert np.abs(np.diff(y)).max() < 0.01  # was 1.0
+    n = blocks * frames
+    assert np.all(y[:n] == -0.5) and np.all(y[n + FADE : 2 * n] == 0.5)
+    # Going on, the real voice only fades out, and is gone after FADE samples.
+    assert np.all(np.diff(y[2 * n - 1 :]) <= 0) and np.all(y[2 * n + FADE :] == -0.5)
+
+
+def test_fade_is_a_few_milliseconds():
+    assert 5 <= 1000 * FADE / 48_000 <= 10
+
+
+@pytest.mark.parametrize("bypass", [True, False])
+def test_the_first_block_has_no_fade(bypass):
+    # Otherwise starting with the effect on would let the real voice out for a moment.
+    engine = make_engine()
+    engine.effect, engine.bypass = Constant(-0.5), bypass
+    out = call(engine, np.full((64, 1), 0.5, dtype=np.float32))
+    assert np.all(out == (0.5 if bypass else -0.5))
+
+
+def test_changing_its_mind_in_the_middle_of_a_fade():
+    engine = make_engine()
+    engine.effect = Constant(-0.5)
+    indata = np.full((100, 1), 0.5, dtype=np.float32)
+    out = [call(engine, indata)]
+    for engine.bypass in (True, False, True, False):
+        out.append(call(engine, indata))
+    out += [call(engine, indata) for _ in range(5)]
+    y = np.concatenate(out)[:, 0]
+    assert np.abs(np.diff(y)).max() < 0.01 and y[-1] == -0.5
 
 
 def test_peak_follows_the_input_and_falls_slowly():
@@ -227,3 +280,26 @@ def test_stream_is_closed_even_if_stopping_it_fails():
     with pytest.raises(RuntimeError):
         engine.__exit__(None, None, None)
     assert stream.closed and engine.stream is None
+
+
+def test_a_stream_that_does_not_start_is_closed(monkeypatch):
+    streams = []
+
+    class Stream:
+        def __init__(self, **kwargs):
+            self.closed = False
+            streams.append(self)
+
+        def start(self):
+            raise RuntimeError("device busy")
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(engine_module.sd, "Stream", Stream)
+    engine = make_engine()
+    for _ in range(3):
+        with pytest.raises(RuntimeError, match="device busy"):
+            engine.__enter__()
+        assert engine.stream is None and not engine.active
+    assert [s.closed for s in streams] == [True] * 3
