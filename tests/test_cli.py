@@ -422,7 +422,23 @@ def test_run_reports_a_failing_model(tmp_path, monkeypatch):
     assert FakeEngine.instances[0].switches == []  # no automatic passthrough
     stats = result.output.split("Stopped.")[1]
     assert "chunks failed" in stats and "CUDA out of memory" in stats
-    assert "GPU was late" not in stats
+
+
+@pytest.mark.parametrize("failed", [0, 2])
+@pytest.mark.parametrize("underruns", [0, 5])
+def test_rvc_stats_tell_failures_from_a_slow_gpu(failed, underruns):
+    from types import SimpleNamespace
+
+    from voicechange.rvc.realtime import RVCStats, StreamParams
+
+    error = "RuntimeError: CUDA out of memory" if failed else None
+    stats = RVCStats(chunks=100, failed=failed, underruns=underruns, busy_s=3.0, error=error)
+    rvc = SimpleNamespace(
+        session_stats=lambda: stats, converter=SimpleNamespace(stream=StreamParams())
+    )
+    text = cli._rvc_stats(rvc)
+    assert ("2 chunks failed, last error: RuntimeError: CUDA out of memory" in text) == (failed > 0)
+    assert ("GPU was late" in text) == (underruns > 0)
 
 
 def test_run_stats_cover_every_activation(tmp_path, monkeypatch):

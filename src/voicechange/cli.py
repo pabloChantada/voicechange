@@ -268,7 +268,7 @@ def _rvc_stats(rvc) -> str:
     )
     if stats.failed:
         text += f" {stats.failed} chunks failed, last error: {stats.error}."
-    elif stats.underruns or stats.worst_ms > margin:
+    if stats.underruns or stats.worst_ms > margin:
         text += " The GPU was late at times: raise --margin-ms (or --block-ms)."
     return text
 
