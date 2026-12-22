@@ -635,16 +635,29 @@ def _dataset_summary(summary, output_dir: Path) -> str:
 
 
 @rvc_app.command("download")
-def rvc_download() -> None:
+def rvc_download(
+    training: Annotated[
+        bool,
+        typer.Option("--training", help="Also the base networks that `voicechange train` needs."),
+    ] = False,
+) -> None:
     """Download the base weights RVC needs (ContentVec, RMVPE, ~560 MB) into models/."""
-    from voicechange.rvc.weights import MODELS_DIR, WeightsError, download, missing
+    from voicechange.rvc.weights import (
+        MODELS_DIR,
+        TRAINING_WEIGHTS,
+        WEIGHTS,
+        WeightsError,
+        download,
+        missing,
+    )
 
-    todo = missing()
+    todo = missing(weights=WEIGHTS + (TRAINING_WEIGHTS if training else []))
     if not todo:
         typer.echo(f"All base weights are already in {MODELS_DIR}.")
         return
     for weight in todo:
-        typer.echo(f"Downloading {weight.remote} ({weight.size / 1e6:.0f} MB)...")
+        size = f" ({weight.size / 1e6:.0f} MB)" if weight.size else ""
+        typer.echo(f"Downloading {weight.remote}{size}...")
         last = [-1]
 
         def progress(done: int, total: int, last: list[int] = last) -> None:
@@ -654,7 +667,7 @@ def rvc_download() -> None:
                 typer.echo(f"  {pct}%")
 
         try:
-            path = download(weight, progress=progress)
+            path = download(weight, progress=progress, notify=lambda m: typer.echo(f"  {m}"))
         except WeightsError as exc:
             _fail(str(exc))
             return
