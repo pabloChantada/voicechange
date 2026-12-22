@@ -15,6 +15,7 @@
 | V4 | Cierre de M3 en la RTX 3060 | — | — | Todo: prueba y escucha |
 | M4 | Ventana `voicechange ui` | Código, sin dependencias nuevas | Sí: lista para la prueba | Confirmar el ADR 0006 y probar en Windows |
 | M5 | Modelos de personaje | `voicechange dataset`, README y ADR 0007 | Sí, hasta `3366a00` («se puede fusionar»); los tres arreglos de después, no | Confirmar el ADR 0007, audio real y entrenar un modelo |
+| M6 | Entrenar modelos dentro de la app, sin Applio | Aprobado (2026-12-22), sin código | — | Todo: encargo en `docs/m6-training-brief.md` |
 
 Las casillas de M3, M4 y M5 en `SPEC.md` siguen abiertas hasta que Chantada lo pruebe.
 
