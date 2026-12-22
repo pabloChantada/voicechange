@@ -193,7 +193,7 @@ Micrófono → salida sin transformar, midiendo la latencia.
 ### M3 — Voces de personaje en tiempo real
 
 - [ ] `voicechange latency`: mide la latencia de ida y vuelta (salida → entrada) para comprobar el objetivo con números
-- [ ] RVC en un hilo aparte con buffers circulares; el callback nunca espera
+- [x] RVC en un hilo aparte con buffers circulares; el callback nunca espera
 - [ ] Troceado con solape y crossfade para que no haya clics entre chunks
 - [ ] Latencia total medida < 300 ms en la GPU de Chantada
 - [ ] Mismo CLI: `voicechange run --model X`

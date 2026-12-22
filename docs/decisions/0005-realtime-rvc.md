@@ -22,7 +22,8 @@ The callback only copies samples. It writes the input to one SPSC ring buffer an
 - We use a thread, not a process like Applio. torch releases the GIL during GPU and heavy CPU work, and the Python code between those calls is short (< 2 ms). A process would need pickling and shared memory for no gain at this size.
 - There are no locks. Each side owns one ever-growing counter and publishes it after copying the data.
 - If the worker is late, the callback outputs silence and counts an underrun. It never waits. After an underrun it drops the same amount of late audio, so the latency does not grow.
-- Input overflow (worker far behind) drops input and is counted.
+- Input overflow (worker far behind) drops input and is counted. The output of that input will never exist, so it is subtracted from the audio to drop after the underrun; otherwise the head start was lost for good (fixed 2026-12-22). For this to hold with any margin, the input ring is larger than the head start.
+- If a chunk raises (e.g. CUDA out of memory), it comes out silent, the error is stored and the worker goes on with the next chunk (2026-12-22; before, the thread died). `run` prints the error once per activation and in the final summary. It does not switch to passthrough by itself: that would send the real voice without warning.
 
 ### 2. Context window, lookahead and `skip_head`
 
@@ -40,7 +41,7 @@ The last 30 ms of each chunk's output (the *tail*) is held back. In the next chu
 
 ### 4. Silence gate
 
-Chunks whose RMS is below `--gate-db` (default −55 dBFS) skip the GPU and the tail fades out. Without it the model turns background noise into voice-like noise. In Chantada's fixture, speech is −34…−48 dBFS per 120 ms chunk and room noise −63…−67, so −55 sits in between. The gate is adjustable per microphone. This closes the gate part of the open VAD question in `SPEC.md` §9; a real VAD is not needed yet.
+Chunks whose RMS is below `--gate-db` (default −55 dBFS) skip the GPU and the tail fades out. The audio of earlier chunks that is still unplayed (crossfade + search + lookahead, 90 ms) must be below it too; otherwise the gate cut the end of words (fixed 2026-12-22). In exchange, about one more chunk is converted after each phrase. Without it the model turns background noise into voice-like noise. In Chantada's fixture, speech is −34…−48 dBFS per 120 ms chunk and room noise −63…−67, so −55 sits in between. The gate is adjustable per microphone. This closes the gate part of the open VAD question in `SPEC.md` §9; a real VAD is not needed yet.
 
 ### 5. Latency is fixed by design, not by luck
 
