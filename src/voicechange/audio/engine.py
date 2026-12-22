@@ -11,6 +11,9 @@ if TYPE_CHECKING:
     from voicechange.effects import Effect
 
 
+PEAK_DECAY = 0.9  # per block: a slow reader still sees peaks between two of its reads
+
+
 class AudioEngine:
     def __init__(
         self,
@@ -22,6 +25,8 @@ class AudioEngine:
     ):
         self.stream: sd.Stream | None = None
         self.effect = effect  # None = passthrough
+        self.bypass = False  # True: the effect keeps running, but the input comes out as it is
+        self.peak = 0.0  # input level for a meter; only the callback writes it
         self.input_device = input_device
         self.output_device = output_device
         self.blocksize = blocksize
@@ -59,6 +64,11 @@ class AudioEngine:
         self.effect = effect
 
     @property
+    def active(self) -> bool:
+        """False if the stream is closed or stopped by itself (e.g. device unplugged)."""
+        return self.stream is not None and self.stream.active
+
+    @property
     def latency(self) -> tuple[float, float]:
         # (input, output) latency in seconds, as reported by the open stream
         if self.stream is None:
@@ -79,7 +89,10 @@ class AudioEngine:
         if effect is None:
             outdata[:] = indata
         else:
-            outdata[:] = effect.process(indata)
+            processed = effect.process(indata)
+            outdata[:] = indata if self.bypass else processed
+        peak = max(float(indata.max()), -float(indata.min()))
+        self.peak = max(peak, self.peak * PEAK_DECAY)
 
         if not status:
             return

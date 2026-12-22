@@ -170,3 +170,42 @@ def test_real_stream_with_default_devices():
         time.sleep(1.0)
     assert lat_in >= 0 and lat_out > 0  # some backends (ALSA on WSL) report 0 input latency
     assert engine.input_overflows >= 0 and engine.output_underflows >= 0
+
+
+class Double:
+    """Effect that doubles the signal and remembers how many blocks it got."""
+
+    blocks = 0
+
+    def process(self, block):
+        self.blocks += 1
+        return 2 * block
+
+
+def test_bypass_lets_the_voice_through_but_keeps_feeding_the_effect(sine):
+    engine = make_engine()
+    engine.effect = Double()
+    indata = sine(440, 512 / 48_000)
+    np.testing.assert_array_equal(call(engine, indata), 2 * indata)
+    engine.bypass = True
+    np.testing.assert_array_equal(call(engine, indata), indata)
+    assert engine.effect.blocks == 2  # an RVC voice is ready the moment bypass ends
+
+
+def test_peak_follows_the_input_and_falls_slowly():
+    engine = make_engine()
+    assert engine.peak == 0.0
+    loud = np.zeros((512, 1), dtype=np.float32)
+    loud[100] = -0.8  # negative peaks count too
+    call(engine, loud)
+    assert type(engine.peak) is float and engine.peak == pytest.approx(0.8)
+    quiet = np.zeros((512, 1), dtype=np.float32)
+    call(engine, quiet)
+    assert 0.5 < engine.peak < 0.8  # a slow reader still sees the last word
+    for _ in range(100):
+        call(engine, quiet)
+    assert engine.peak < 0.001
+
+
+def test_active_is_false_without_a_stream():
+    assert make_engine().active is False
