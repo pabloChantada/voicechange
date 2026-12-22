@@ -258,7 +258,7 @@ class _Run:
             before = "The previous one is intact. " if self.can_resume else ""
             raise TrainingError(
                 f"cannot save {p.checkpoint}: {exc}. {before}Is the disk full? "
-                "Each save needs about 3 GB free"
+                "Each save needs about 1.5 GB free"
             ) from exc
         if not self.can_resume:  # the first save: the training it replaces is gone now
             for old in p.epoch_models():

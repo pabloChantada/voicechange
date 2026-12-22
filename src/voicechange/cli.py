@@ -640,16 +640,16 @@ def train(
     clips_dir: Annotated[Path, typer.Argument(help="Folder with the clips of one voice.")],
     name: Annotated[str, typer.Option("--name", "-n", help="Name of the new model.")],
     epochs: Annotated[
-        int | None, typer.Option(help="Passes over all the clips, in total. [default: 200]")
+        int | None, typer.Option(help="Passes over all the clips, in total. Default: 200.")
     ] = None,
     batch_size: Annotated[
-        int | None, typer.Option(help="Clips per step: less uses less GPU memory. [default: 4]")
+        int | None, typer.Option(help="Clips per step: less uses less GPU memory. Default: 4.")
     ] = None,
     save_every: Annotated[
-        int | None, typer.Option(help="Save, and write a sample, every N epochs. [default: 10]")
+        int | None, typer.Option(help="Save, and write a sample, every N epochs. Default: 10.")
     ] = None,
     precision: Annotated[
-        str | None, typer.Option(help="auto, bf16 (faster) or fp32. [default: auto]")
+        str | None, typer.Option(help="auto, bf16 (faster) or fp32. Default: auto.")
     ] = None,
     low_memory: Annotated[
         bool | None,
