@@ -112,7 +112,11 @@ def random_items(n: int = 3, frames: int = 40, seed: int = 0) -> list[Item]:
     return items
 
 
-def tiny_trainer(items: list[Item], batch_size: int = 2, hyper: Hyper = HYPER) -> Trainer:
+def tiny_trainer(
+    items: list[Item], batch_size: int = 2, hyper: Hyper = HYPER, precision: str = "fp32"
+) -> Trainer:
     torch.manual_seed(hyper.seed)
     net_g = make_generator(hyper)
-    return Trainer(net_g, TinyDiscriminator(), items, hyper, batch_size, torch.device("cpu"))
+    return Trainer(
+        net_g, TinyDiscriminator(), items, hyper, batch_size, torch.device("cpu"), precision
+    )

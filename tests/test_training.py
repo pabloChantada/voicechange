@@ -77,6 +77,17 @@ def test_sampling_does_not_change_the_training():
     assert same(expected, sampled.state())
 
 
+def test_bf16_gives_almost_the_same_losses():
+    items = random_items(2)
+    exact = tiny_trainer(items)
+    exact.run(epochs=1)
+    half = tiny_trainer(items, precision="bf16")  # the CPU can do it too, slowly
+    half.run(epochs=1)
+    assert half.history[0]["mel"] == pytest.approx(exact.history[0]["mel"], rel=0.05)
+    assert half.history[0]["kl"] == pytest.approx(exact.history[0]["kl"], rel=0.05)
+    assert all(p.dtype == torch.float32 for p in half.net_g.parameters())
+
+
 def test_precision_is_fp32_without_a_gpu():
     cpu = torch.device("cpu")
     assert pick_precision("auto", cpu) == "fp32"
