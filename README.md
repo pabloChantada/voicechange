@@ -79,7 +79,7 @@ uv run voicechange rvc download --training                      # once: the base
 uv run voicechange train out/character/clips --name character
 ```
 
-> Tried so far only for 2 epochs on an RTX 3060 (3.4 GB of GPU memory in a synthetic test): the quality after a whole training is not known yet.
+> Tried on an RTX 3060: 200 epochs with 8 minutes of clips gave a good voice, slightly robotic at times.
 
 It analyses the clips (only the first time), trains 200 epochs and shows one line with the losses and the time left. Close games first. Every 10 epochs it saves:
 

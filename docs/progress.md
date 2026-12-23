@@ -5,7 +5,7 @@
 
 ## Estado (2026-12-22)
 
-**M6, paso 1 (entrenar desde la consola): código listo.** Está probado en CPU con redes diminutas. Lo siguiente depende de Chantada: entrenar en su GPU. Los pasos 2 y 3 de M6 van después de esa prueba.
+**M6, paso 1 (entrenar desde la consola): funciona en la RTX 3060.** Primera voz entrenada entera con voicechange (Kayle, 110 clips, 8,3 min, 200 épocas, 2026-12-23). Chantada: «se escucha bien», con un poco de sonido robótico o cortado, casi imperceptible. Falta saber de dónde viene, cuánto tardó, si Ctrl+C va bien en Windows y si se reconoce al personaje.
 
 | Hito | Qué es | Hecho | Revisado por otro agente | Falta |
 |---|---|---|---|---|

@@ -222,9 +222,9 @@ Sin depender de Applio (ADR 0008). Un modelo se entrena con los clips de `voicec
 **Paso 1: consola**
 
 - [x] ADR: entrenador propio mínimo, una sola GPU, adaptado de Applio (ADR 0008)
-- [ ] `voicechange train CLIPS_DIR --name NOMBRE` crea `models/NOMBRE.pth` y `NOMBRE.index`
+- [x] `voicechange train CLIPS_DIR --name NOMBRE` crea `models/NOMBRE.pth` y `NOMBRE.index`
 - [ ] Se puede parar con Ctrl+C y seguir con `--resume` sin perder nada
-- [ ] `voicechange rvc download --training`: pesos base de entrenamiento
+- [x] `voicechange rvc download --training`: pesos base de entrenamiento
 - [ ] Probado en la RTX 3060: cabe en memoria, tiempo razonable y calidad como la de Applio (primero, con la voz de Chantada)
 
 **Paso 2:** muestras y avisos más cómodos, tras probar el paso 1. **Paso 3:** botón en la ventana.
