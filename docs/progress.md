@@ -5,7 +5,7 @@
 
 ## Estado (2026-12-22)
 
-**M6, paso 1 (entrenar desde la consola): funciona en la RTX 3060.** Primera voz entrenada entera con voicechange (Kayle, 110 clips, 8,3 min, 200 épocas, 2026-12-23). Chantada: «se escucha bien», con un poco de sonido robótico o cortado, casi imperceptible. El personaje se reconoce, tardó 1 h 30 (0,47 s por paso) y Ctrl+C guarda bien; no va a reentrenar. **Abierto:** en tiempo real su voz suena robótica en algunas frases, también sin cortes; ni las muestras ni su grabación convertida con `process --pitch 12` suenan así. Falta comparar esa grabación con `process --stream`: dirá si es del troceado o del modelo. Al oírse con retraso habla raro: juzgar con una grabación, no en directo.
+**M6, paso 1 (entrenar desde la consola): funciona en la RTX 3060.** Primera voz entrenada entera con voicechange (Kayle, 110 clips, 8,3 min, 200 épocas, 2026-12-23). Chantada: «se escucha bien», con un poco de sonido robótico o cortado, casi imperceptible. El personaje se reconoce, tardó 1 h 30 (0,47 s por paso) y Ctrl+C guarda bien; no va a reentrenar. **Abierto:** en tiempo real su voz suena robótica en algunas frases, también sin cortes; ni las muestras ni su grabación convertida con `process --pitch 12` suenan así. Con `process --stream`, bloque 200 y lookahead 100 suena mejor que los valores por defecto; solo lookahead 100, igual. Pero en directo el bloque de 200 tarda 77 ms de media y 109 el peor: con 80 de margen, 29 cortes (necesita ~130). También hay palabras mal: «a ver» sale «a verz»; sin saber si es el índice, la protección o el modelo. Al oírse con retraso habla raro: juzgar con una grabación, no en directo.
 
 | Hito | Qué es | Hecho | Revisado por otro agente | Falta |
 |---|---|---|---|---|
