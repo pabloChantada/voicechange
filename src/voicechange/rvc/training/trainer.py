@@ -39,6 +39,7 @@ class Progress:
     batches: int
     step: int
     losses: dict[str, float]  # mean of this epoch so far
+    step_s: float  # mean seconds per step since this run started
     remaining_s: float
     epoch_done: bool
 
@@ -200,6 +201,7 @@ class Trainer:
                     batches=len(batches),
                     step=self.step,
                     losses={k: v / self.next_batch for k, v in self.sums.items()},
+                    step_s=pace,
                     remaining_s=pace * left,
                     epoch_done=self.next_batch == len(batches),
                 )

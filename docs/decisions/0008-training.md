@@ -28,6 +28,7 @@ Until now a character voice needed a second program: `voicechange dataset` prepa
 | What | Applio | Here | Why |
 |---|---|---|---|
 | Precision | fp16 with loss scaling | bf16 if the GPU has it (RTX 3060 does), else fp32; losses always in fp32 | bf16 does not overflow, so there is no scaling to go wrong |
+| `cudnn.benchmark` | On in Windows | Off | On the RTX 3060 it stops ~3 s at each new audio length and the steps are not faster (0.48 s against 0.46 s) |
 | Checkpoint | `G_*.pth` and `D_*.pth`, by epoch | One file, with the random state, at any step | They cannot get out of step, and going on gives the same as not having stopped (rounding apart: the first runs of a PyTorch process can differ by about 1e-6) |
 | Slicing | Finds silences again | Clips from `voicechange dataset` are cut directly | They have no silences left |
 | Index of more than 200,000 frames (~65 min) | k-means from scikit-learn | k-means from FAISS | scikit-learn is not one of our dependencies |
@@ -61,8 +62,7 @@ Training without them needs `--from-scratch`, and sounds bad with the audio of o
 
 ## Not checked
 
-- Quality, time and memory on a GPU. `--batch-size 4` is Applio's default, not a measurement on the RTX 3060.
-- That the real base models load: only their format is known.
+- Quality, and the time of a whole training. Measured on the RTX 3060 (Windows, 2026-12-23) with synthetic audio, batches of 4 and bf16: 0.46 s per step and 3.4 GB (fp32: 0.52 s and 4.3 GB). The first real training, 2 epochs, worked with the real base models, but showed about 12 s per step: the cause is not known yet.
 - Windows: Ctrl+C (some maths libraries can close the program at the first one: try it early), files open in other programs, sleep during a long training.
 
 ## Consequences

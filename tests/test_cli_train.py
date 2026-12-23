@@ -161,3 +161,25 @@ def test_download_training_is_an_option(monkeypatch, options, training):
     assert [w.local for w in extra] == (
         ["pretrained_v2/f0G48k.pth", "pretrained_v2/f0D48k.pth"] if training else []
     )
+
+
+def test_progress_shows_the_time_per_step():
+    from voicechange.cli import _training_progress
+    from voicechange.rvc.training.trainer import LOSSES, Progress
+
+    losses = dict.fromkeys(LOSSES, 1.0)
+    text = _training_progress(Progress(3, 200, 10, 56, 122, losses, 0.456, 5400, False))
+    assert text.endswith("| 0.46 s/step, 1 h 30 min left")
+
+
+def test_training_on_a_gpu_does_not_use_cudnn_benchmark(monkeypatch):
+    import torch
+
+    from voicechange.rvc.training import run
+
+    # Only so that pytest puts back what `_speed_up` changes.
+    monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", torch.backends.cudnn.allow_tf32)
+    monkeypatch.setattr(torch, "set_float32_matmul_precision", lambda p: None)
+    monkeypatch.setattr(torch.backends.cudnn, "benchmark", True)
+    run._speed_up(torch.device("cuda"))
+    assert torch.backends.cudnn.benchmark is False

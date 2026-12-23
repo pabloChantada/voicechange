@@ -751,7 +751,10 @@ def _training_progress(p) -> str:
     minutes = round(p.remaining_s / 60)
     left = f"{minutes // 60} h {minutes % 60:02} min" if minutes >= 60 else f"{minutes} min"
     shown = " ".join(f"{k} {p.losses[k]:.2f}" for k in ("total", "mel", "kl", "disc"))
-    return f"Epoch {p.epoch}/{p.epochs}, step {p.batch}/{p.batches} | {shown} | {left} left"
+    return (
+        f"Epoch {p.epoch}/{p.epochs}, step {p.batch}/{p.batches} | {shown} | "
+        f"{p.step_s:.2f} s/step, {left} left"
+    )
 
 
 @rvc_app.command("download")

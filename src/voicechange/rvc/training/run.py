@@ -5,7 +5,6 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
-import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -407,9 +406,13 @@ def _writer(text: io.StringIO) -> Callable[[Any], Any]:
 
 
 def _speed_up(device: torch.device) -> None:
-    """The same as Applio."""
+    """The same as Applio, but without cudnn.benchmark.
+
+    It stops ~3 s at every new length of the audio, in every run, and the steps are not
+    faster (RTX 3060 on Windows, scripts/profile_training.py: 0.48 s against 0.46 s).
+    """
     if device.type == "cuda":
-        torch.backends.cudnn.benchmark = os.name == "nt"
+        torch.backends.cudnn.benchmark = False
         torch.set_float32_matmul_precision("high")
         torch.backends.cuda.matmul.allow_tf32 = True
         torch.backends.cudnn.allow_tf32 = True
