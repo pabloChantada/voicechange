@@ -19,6 +19,14 @@
 
 Las casillas de M3, M4 y M5 en `SPEC.md` siguen abiertas hasta que Chantada lo pruebe.
 
+### Por dónde seguir (2026-12-23)
+
+- **Gangplank, por entrenar o entrenando:** `uv run voicechange train out\gangplank\clips --name gangplank --epochs 200`. Clips de tres vídeos, revisados a mano por Chantada. No tocar `clips/` hasta que acabe: `--resume` se negaría.
+- **Al acabar:** elegir el tono con `in\yo.wav` (−5, −3, 0, 3) y probar en directo con `--block-ms 200 --margin-ms 130` (con Kayle: 0 cortes, 74 ms de media, 82 el peor).
+- **Abierto, «a ver» sale «a verz» con Kayle:** con índice 0,3 y 0,75 suena mejor que con 0; `--protect 0.1` estropea las erres. Sin probar: a trozos (`--stream`) con y sin puerta (`--gate-db=-200`) y con `--protect 0.5`.
+- **Abierto, `dataset` descarta de más las voces roncas:** con `--max-steady 0.4`, casi todo lo rechazado de Gangplank era su voz (158 trozos y 568 s como «no voice»), una parte con música. Revisar `--min-voiced`.
+- **Dispositivos de Chantada:** 38 = micro, 30 = salida.
+
 ### Qué tiene que hacer Chantada en Windows
 
 1. Probar la ventana: lista «Qué probar de M4 en Windows».
