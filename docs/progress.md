@@ -5,13 +5,13 @@
 
 ## Estado (2026-12-22)
 
-**M6, paso 1 (entrenar desde la consola): funciona en la RTX 3060.** Primera voz entrenada entera con voicechange (Kayle, 110 clips, 8,3 min, 200 épocas, 2026-12-23). Chantada: «se escucha bien», con un poco de sonido robótico o cortado, casi imperceptible. El personaje se reconoce, tardó 1 h 30 (0,47 s por paso) y Ctrl+C guarda bien; no va a reentrenar. **Abierto:** en tiempo real su voz suena robótica en algunas frases, y las muestras no.
+**M6, paso 1 (entrenar desde la consola): funciona en la RTX 3060.** Primera voz entrenada entera con voicechange (Kayle, 110 clips, 8,3 min, 200 épocas, 2026-12-23). Chantada: «se escucha bien», con un poco de sonido robótico o cortado, casi imperceptible. El personaje se reconoce, tardó 1 h 30 (0,47 s por paso) y Ctrl+C guarda bien; no va a reentrenar. **Abierto:** en tiempo real su voz suena robótica en algunas frases, también sin cortes, y las muestras no. Al oírse con retraso habla raro: juzgar con una grabación, no en directo.
 
 | Hito | Qué es | Hecho | Revisado por otro agente | Falta |
 |---|---|---|---|---|
 | V1 | Auditar M3 | 6 errores confirmados | — | Nada |
 | V2 | Corregir esos errores | 6 de 6 | Sí | Prueba en Windows |
-| V3 | Latencia de ~374 a < 300 ms | Solo el plan | — | Medir en Windows |
+| V3 | Latencia de ~394 a < 300 ms | Solo el plan | — | Medir en Windows |
 | V4 | Cierre de M3 en la RTX 3060 | — | — | Todo: prueba y escucha |
 | M4 | Ventana `voicechange ui` | Código, sin dependencias nuevas | Sí: lista para la prueba | Confirmar el ADR 0006 y probar en Windows |
 | M5 | Modelos de personaje | `voicechange dataset`, README y ADR 0007 | Sí, hasta `3366a00` («se puede fusionar»); los tres arreglos de después, no | Confirmar el ADR 0007, audio real y entrenar un modelo |
@@ -71,6 +71,7 @@ Una fila por cambio, al cerrar cada hito. En «Tests» va el resultado real, tam
 | 2026-12-22 | M6 (revisión) | Parar, reanudar y archivos bloqueados | Un archivo bloqueado o un fallo en la muestra podían tirar el entrenamiento; el segundo Ctrl+C decía «disco lleno» | Se guarda igual y el mensaje es el correcto. 36 cortes simulados: todos se recuperan | Pasan; 14 errores introducidos a propósito, los 14 detectados | Ctrl+C una y dos veces | acbdbfd |
 | 2026-12-23 | M6 | Entrenar sin `cudnn.benchmark` y con los segundos por paso a la vista | Pausas de ~3 s con cada longitud nueva | Sin ese ajuste; medido en la RTX 3060 con audio sintético: 0,46 s por paso y 3,4 GB | 2 nuevos; 773 pasan, 7 saltados | Mirar los «s/step»: la primera prueba real (Kayle, 2 épocas) iba a ~12 s por paso y **aún no se sabe por qué** | «perf: train without cudnn.benchmark…» |
 | 2026-12-23 | M3 | El resumen de `run` dice el tiempo real por trozo | La media incluía los silencios: 19 ms cuando eran 51 | Media solo de lo convertido, y cuántos trozos pasan del margen | 2 nuevos, pasan | Primera sesión en vivo: 182 cortes y 228 ms el peor trozo, con 60 ms de margen. Probar `--margin-ms 200` y bajar | «fix: leave silent chunks out…» |
+| 2026-12-23 | M3 | La GPU sigue trabajando en los silencios | Se dormía: el primer trozo tras callar tardaba ~240 ms y había ráfagas de cortes | Convierte y tira el resultado. Con la GPU siempre ocupada, medido por Chantada: 57 ms el peor y 0 cortes. Margen por defecto, 80 ms | 7 nuevos, pasan (GPU simulada) | `run` sin `--margin-ms` ni `--gate-db`: 0 underruns. Probar `--awake-ms 500`, que gasta menos | «fix: keep the GPU awake…» |
 
 Resultados completos (nube, sin GPU ni micro, `-m "not audio_device and not gpu"`): antes de V2, 364 pasan, 7 saltados y 7 excluidos; después de V2, 412 pasan, 7 saltados y 7 excluidos. Con la revisión de V2 y M4, 521 pasan, 8 saltados (el nuevo es la ventana, que se prueba aparte) y 7 excluidos. Con la revisión de M4, 543 pasan, 8 saltados y 7 excluidos; los 10 de la ventana pasan aparte, en una pantalla virtual. Con el margen y M5, 589 pasan, 8 saltados y 7 excluidos. Con la revisión de M5, 636 pasan, 8 saltados y 7 excluidos. Al cerrar la etapa, 648 pasan, 8 saltados y 7 excluidos. Con M6 paso 1, 771 pasan, 7 saltados y 7 excluidos. Ruff sin avisos.
 
@@ -109,7 +110,7 @@ Antes de entrenar, Chantada tiene que leer la política de Riot: desde la nube n
 
 ## Plan de latencia (V3)
 
-Punto de partida: 124 ms de dispositivos (medidos) + 250 ms de RVC (por diseño) = ~374 ms (ADR 0005).
+Punto de partida: 124 ms de dispositivos (medidos) + 250 ms de RVC (por diseño) = ~374 ms (ADR 0005). Desde el 2026-12-23 el margen es 80 y no 60: ~394 ms.
 
 | Cambio | Ahorro | Fiabilidad |
 |---|---|---|

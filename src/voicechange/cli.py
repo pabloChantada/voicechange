@@ -181,8 +181,9 @@ def run(
     crossfade_ms: CrossfadeMsOpt = 30,
     extra_ms: ExtraMsOpt = 1500,
     lookahead_ms: LookaheadMsOpt = 50,
-    margin_ms: MarginMsOpt = 60,
+    margin_ms: MarginMsOpt = 80,
     gate_db: GateOpt = -55.0,
+    awake_ms: AwakeMsOpt = 100,
     cuda_graphs: GraphsOpt = True,
 ) -> None:
     """Real-time voice changer. Keys 1-9 switch preset, m = RVC model, 0 = passthrough, q quits."""
@@ -206,7 +207,9 @@ def run(
     if model is not None:
         from voicechange.rvc.converter import ConversionParams
 
-        stream = _stream_params(block_ms, crossfade_ms, extra_ms, lookahead_ms, margin_ms, gate_db)
+        stream = _stream_params(
+            block_ms, crossfade_ms, extra_ms, lookahead_ms, margin_ms, gate_db, awake_ms
+        )
         params = ConversionParams(pitch=pitch, index_rate=index_rate, protect=protect)
         try:
             rvc = load_rvc(model, index, device, params, stream, cuda_graphs, notify=typer.echo)
@@ -344,7 +347,7 @@ def bench(
     crossfade_ms: CrossfadeMsOpt = 30,
     extra_ms: ExtraMsOpt = 1500,
     lookahead_ms: LookaheadMsOpt = 50,
-    margin_ms: MarginMsOpt = 60,
+    margin_ms: MarginMsOpt = 80,
     cuda_graphs: GraphsOpt = True,
 ) -> None:
     """Time per block and real-time factor of each preset, or of an RVC model (no devices)."""
@@ -409,6 +412,7 @@ def _stream_params(
     lookahead_ms: int,
     margin_ms: int,
     gate_db: float,
+    awake_ms: int = 100,
 ):
     from voicechange.rvc.realtime import StreamParams
 
@@ -420,6 +424,7 @@ def _stream_params(
             lookahead_s=lookahead_ms / 1000,
             margin_s=margin_ms / 1000,
             gate_db=gate_db,
+            awake_s=awake_ms / 1000,
         )
     except ValueError as exc:
         _fail(str(exc))
@@ -457,6 +462,14 @@ GraphsOpt = Annotated[
 ]
 GateOpt = Annotated[
     float, typer.Option(help="RVC real time: chunks quieter than this (dBFS) are muted.")
+]
+
+AwakeMsOpt = Annotated[
+    int,
+    typer.Option(
+        help="RVC real time: in silence, give the GPU work this often (ms), or it is late for "
+        "the next phrase. More = less GPU use; 0 = never."
+    ),
 ]
 
 

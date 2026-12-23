@@ -21,6 +21,7 @@ so every played frame was converted with some audio after it.
 
 from __future__ import annotations
 
+import contextlib
 import threading
 import time
 from dataclasses import dataclass, replace
@@ -47,8 +48,9 @@ class StreamParams:
     crossfade_s: float = 0.03  # overlap blended between chunks
     extra_s: float = 1.5  # past audio given as context (costs GPU, not latency)
     lookahead_s: float = 0.05  # future audio given as context (costs latency)
-    margin_s: float = 0.06  # output head start that absorbs processing time
-    gate_db: float = -55.0  # chunks quieter than this (RMS, dBFS) are not converted
+    margin_s: float = 0.08  # output head start that absorbs processing time
+    gate_db: float = -55.0  # chunks quieter than this (RMS, dBFS) are silent
+    awake_s: float = 0.1  # in silence, give the GPU work this often (0 = never)
 
     def __post_init__(self) -> None:
         for name in ("block_s", "crossfade_s", "extra_s", "lookahead_s"):
@@ -61,6 +63,8 @@ class StreamParams:
             raise ValueError("crossfade_s must be > 0 and <= block_s")
         if self.margin_s < 0:
             raise ValueError("margin_s must be >= 0")
+        if self.awake_s < 0:
+            raise ValueError("awake_s must be >= 0")
 
     @property
     def block_frames(self) -> int:
@@ -181,6 +185,15 @@ class StreamingConverter:
         self.tail = y[offset + self.chunk : offset + self.chunk + self.cf].copy()
         np.clip(out, -1.0, 1.0, out=out)
         return out
+
+    def keep_awake(self) -> None:
+        """Convert the window and throw the result away. Call it in silence.
+
+        An idle GPU slows down, and the first chunk of the next phrase then took ~240 ms
+        instead of ~45: a burst of cuts (RTX 3060 on Windows, ADR 0005).
+        """
+        if self.vc.device.type == "cuda":
+            self._synthesize()
 
     def silent_chunk(self) -> np.ndarray:
         """One chunk of silence that starts by fading out the held-back tail."""
@@ -305,6 +318,7 @@ class RVCEffect(Effect):
         self._out.clear()
         self._out.write(np.zeros(self.head_start, dtype=np.float32))
         self._deficit = 0
+        self._idle_s = 0.0  # silence since the GPU last had work
         self._earlier = self.session_stats()
         self._clear_stats()
         if running:
@@ -385,6 +399,21 @@ class RVCEffect(Effect):
             self.late += elapsed > self.converter.stream.margin_s
             self.chunks += 1
             self._out.write(out)
+            if self.threaded:
+                self._keep_awake()
+
+    def _keep_awake(self) -> None:
+        """After the chunk is delivered, so that it is never late because of this."""
+        stream = self.converter.stream
+        self._idle_s = self._idle_s + stream.block_s if self.converter.gated else 0.0
+        if not stream.awake_s or self._idle_s < stream.awake_s - 1e-6:
+            return
+        if self._in.available() >= self.converter.chunk:
+            return  # behind: the next chunk is more urgent
+        self._idle_s = 0.0
+        # Nobody hears this: if the GPU fails, the next phrase will tell.
+        with contextlib.suppress(Exception), GPU_LOCK:
+            self.converter.keep_awake()
 
     def _worker(self) -> None:
         with torch.inference_mode():

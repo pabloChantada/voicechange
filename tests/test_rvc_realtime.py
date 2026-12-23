@@ -83,9 +83,9 @@ def test_stream_params_sizes():
 
 
 def test_default_rvc_latency():
-    # 100 block + 60 margin + 30 crossfade + 10 search + 50 lookahead (ADR 0005).
+    # 100 block + 80 margin + 30 crossfade + 10 search + 50 lookahead (ADR 0005).
     effect = RVCEffect(IdentityConverter(stream=StreamParams()))
-    assert effect.latency_samples / SR == pytest.approx(0.25)
+    assert effect.latency_samples / SR == pytest.approx(0.27)
 
 
 @pytest.mark.gpu
@@ -486,3 +486,67 @@ def test_stats_count_the_chunks_over_the_margin():
         effect.reset()
     assert slow.session_stats().late == slow.session_stats().chunks > 0
     assert fast.session_stats().late == 0
+
+
+# -- keeping the GPU awake in silence --------------------------------------------------
+
+
+class AwakeConverter(IdentityConverter):
+    wakes = 0
+
+    def keep_awake(self):
+        self.wakes += 1
+
+
+def run_worker_on(effect, x):
+    """What the worker does with `x`, without its thread."""
+    out = []
+    for i in range(0, len(x), effect.converter.chunk):
+        out.append(effect.process(x[i : i + effect.converter.chunk]))
+        effect._convert_ready_chunks()
+    return np.concatenate(out)
+
+
+@pytest.mark.parametrize("awake_s, wakes", [(0.06, 10), (0.18, 3), (0.0, 0)])
+def test_the_gpu_gets_work_in_silence_and_nothing_is_heard(awake_s, wakes):
+    effect = RVCEffect(AwakeConverter(replace(FAST, awake_s=awake_s)))
+    out = run_worker_on(effect, np.zeros((10 * effect.converter.chunk, 1), dtype=np.float32))
+    assert effect.gated == 10 and effect.converter.wakes == wakes
+    assert not out.any() and effect.late == 0
+
+
+def test_no_extra_gpu_work_while_there_is_voice():
+    effect = RVCEffect(AwakeConverter())
+    run_worker_on(effect, make_sine(220, 0.6))
+    assert effect.gated == 0 and effect.converter.wakes == 0
+
+
+def test_files_do_not_keep_the_gpu_awake():
+    effect = RVCEffect(AwakeConverter(), threaded=False)
+    run_worker_on(effect, np.zeros((SR, 1), dtype=np.float32))
+    assert effect.gated > 0 and effect.converter.wakes == 0
+
+
+def test_a_failure_while_keeping_awake_does_not_end_the_voice(monkeypatch):
+    effect = RVCEffect(AwakeConverter())
+
+    def fail():
+        raise RuntimeError("CUDA error")
+
+    monkeypatch.setattr(effect.converter, "keep_awake", fail)
+    run_worker_on(effect, np.zeros((SR // 2, 1), dtype=np.float32))
+    out = run_worker_on(effect, make_sine(220, 0.5))
+    assert np.abs(out).max() > 0.4 and effect.failed == 0
+
+
+def test_keep_awake_runs_the_model_only_on_a_gpu(vc, monkeypatch):
+    from types import SimpleNamespace
+
+    converter = StreamingConverter(vc, stream=FAST)
+    calls = []
+    monkeypatch.setattr(converter, "_synthesize", lambda: calls.append(1))
+    converter.keep_awake()
+    assert not calls
+    converter.vc = SimpleNamespace(device=torch.device("cuda"))
+    converter.keep_awake()
+    assert calls == [1]

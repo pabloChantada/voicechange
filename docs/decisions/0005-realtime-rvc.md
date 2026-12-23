@@ -77,6 +77,21 @@ The output is bit-identical to the normal path with the same seed, and the model
 
 No changes to `vendor/`: `Rmvpe` swaps the predictor's `model` attribute for the wrapper.
 
+### 6b. The GPU gets work in silence (2026-12-23)
+
+First live sessions with a trained voice, RTX 3060 on Windows. Silence skipped the GPU, and now and then a chunk took ~240 ms:
+
+| Margin | Silence | Mean | Slowest chunk | Underruns |
+|---|---|---|---|---|
+| 60 ms | skips the GPU | ~51 ms | 228 ms | 182 |
+| 100 ms | skips the GPU | 49 ms | 355 ms | 31 |
+| 200 ms | skips the GPU | 51 ms | 245 ms | 37 |
+| 300 ms | skips the GPU | 50 ms | 242 ms | 0 |
+| 100 ms | converted too (`--gate-db=-200`) | 42 ms | **57 ms** | **0** |
+| 300 ms | converted too | 44 ms | 70 ms | 0 |
+
+The likely reason is that Windows lowers the speed of an idle GPU. So in silence the worker now converts too, after delivering the silent chunk, and throws the result away (`awake_s`, `--awake-ms`). It costs as much GPU as talking (~45 % of the time); doing it less often may be enough, but has not been measured. `--awake-ms 0` turns it off. The default margin goes from 60 to 80 ms, because the slowest chunk took 57-70 ms: the RVC part is now 270 ms, and the total ~394.
+
 ### 7. Synchronous mode for files and tests
 
 `RVCEffect(threaded=False)` converts inside `process` with a head start of exactly one block. Its output then does not depend on the callback block size (tested with 256 vs 1024). `voicechange process --model X --stream` uses it to listen to the joins without devices.
