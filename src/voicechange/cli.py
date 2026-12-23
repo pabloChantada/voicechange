@@ -260,7 +260,8 @@ def _rvc_stats(rvc) -> str:
     margin = 1000 * rvc.converter.stream.margin_s
     text = (
         f"RVC: {stats.chunks} chunks ({stats.gated} silent), {stats.mean_ms:.1f} ms mean / "
-        f"{stats.worst_ms:.1f} ms max per chunk, {stats.underruns} underruns, "
+        f"{stats.worst_ms:.1f} ms max per converted chunk, {stats.late} over the "
+        f"{margin:.0f} ms margin, {stats.underruns} underruns, "
         f"{stats.overflows} overflows."
     )
     if stats.failed:

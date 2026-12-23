@@ -212,7 +212,7 @@ Independiente de M3 y M4: un modelo nuevo funciona en `process` y `run` sin toca
 
 - [ ] ADR: de dónde sale el audio de entrenamiento (archivos del juego o vídeos) y cómo se limpia
 - [ ] `voicechange dataset`: convierte a wav, quita silencios, trocea en clips de 3–10 s y descarta los que tengan música o efectos
-- [ ] Al menos un modelo de personaje entrenado (con `voicechange train`, M6) que suene reconocible (juicio de Chantada)
+- [x] Al menos un modelo de personaje entrenado (con `voicechange train`, M6) que suene reconocible (juicio de Chantada)
 - [ ] README: cómo entrenar un modelo y pasarlo entre amigos sin publicarlo
 
 ### M6 — Entrenar modelos dentro de la app
@@ -223,7 +223,7 @@ Sin depender de Applio (ADR 0008). Un modelo se entrena con los clips de `voicec
 
 - [x] ADR: entrenador propio mínimo, una sola GPU, adaptado de Applio (ADR 0008)
 - [x] `voicechange train CLIPS_DIR --name NOMBRE` crea `models/NOMBRE.pth` y `NOMBRE.index`
-- [ ] Se puede parar con Ctrl+C y seguir con `--resume` sin perder nada
+- [x] Se puede parar con Ctrl+C y seguir con `--resume` sin perder nada
 - [x] `voicechange rvc download --training`: pesos base de entrenamiento
 - [ ] Probado en la RTX 3060: cabe en memoria, tiempo razonable y calidad como la de Applio (primero, con la voz de Chantada)
 

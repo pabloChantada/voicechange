@@ -217,6 +217,7 @@ class StreamingConverter:
 class RVCStats:
     chunks: int = 0
     gated: int = 0  # chunks skipped as silence
+    late: int = 0  # chunks that took longer than the margin
     failed: int = 0  # chunks that raised
     underruns: int = 0
     overflows: int = 0
@@ -226,7 +227,9 @@ class RVCStats:
 
     @property
     def mean_ms(self) -> float:
-        return 1000 * self.busy_s / self.chunks if self.chunks else 0.0
+        """Of the converted chunks: the silent ones take nothing and would hide a slow GPU."""
+        converted = self.chunks - self.gated
+        return 1000 * self.busy_s / converted if converted else 0.0
 
     @property
     def worst_ms(self) -> float:
@@ -236,6 +239,7 @@ class RVCStats:
         return RVCStats(
             chunks=self.chunks + later.chunks,
             gated=self.gated + later.gated,
+            late=self.late + later.late,
             failed=self.failed + later.failed,
             underruns=self.underruns + later.underruns,
             overflows=self.overflows + later.overflows,
@@ -307,7 +311,7 @@ class RVCEffect(Effect):
             self.start()
 
     def _clear_stats(self) -> None:
-        self.chunks = self.gated = self.underruns = self.overflows = self.failed = 0
+        self.chunks = self.gated = self.late = self.underruns = self.overflows = self.failed = 0
         self.busy_s = self.worst_s = 0.0
         self.error: str | None = None  # last chunk failure, for the control thread to report
 
@@ -339,6 +343,7 @@ class RVCEffect(Effect):
         return RVCStats(
             chunks=self.chunks,
             gated=self.gated,
+            late=self.late,
             failed=self.failed,
             underruns=self.underruns,
             overflows=self.overflows,
@@ -377,6 +382,7 @@ class RVCEffect(Effect):
             self.busy_s += elapsed
             self.worst_s = max(self.worst_s, elapsed)
             self.gated += self.converter.gated
+            self.late += elapsed > self.converter.stream.margin_s
             self.chunks += 1
             self._out.write(out)
 

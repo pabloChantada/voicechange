@@ -465,3 +465,24 @@ def test_voice_is_silent_while_another_model_records_its_graphs_and_then_recover
     assert not paused.any()  # silence, not the real voice
     assert effect.failed == 0
     assert np.sqrt(np.mean(y[-SR // 2 :] ** 2)) > 0.3
+
+
+def test_silent_chunks_do_not_lower_the_mean_time():
+    from voicechange.rvc.realtime import RVCStats
+
+    # Chantada's first live session: it said 19 ms, and the GPU needed 51.
+    stats = RVCStats(chunks=948, gated=587, busy_s=0.0193 * 948)
+    assert stats.mean_ms == pytest.approx(50.7, abs=0.1)
+    assert RVCStats(chunks=5, gated=5).mean_ms == 0
+
+
+def test_stats_count_the_chunks_over_the_margin():
+    slow, fast = (
+        RVCEffect(IdentityConverter(StreamParams(margin_s=margin)), threaded=False)
+        for margin in (0.0, 10.0)
+    )
+    for effect in (slow, fast):
+        effect.process(make_sine(220, 0.3))
+        effect.reset()
+    assert slow.session_stats().late == slow.session_stats().chunks > 0
+    assert fast.session_stats().late == 0

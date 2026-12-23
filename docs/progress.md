@@ -5,7 +5,7 @@
 
 ## Estado (2026-12-22)
 
-**M6, paso 1 (entrenar desde la consola): funciona en la RTX 3060.** Primera voz entrenada entera con voicechange (Kayle, 110 clips, 8,3 min, 200 épocas, 2026-12-23). Chantada: «se escucha bien», con un poco de sonido robótico o cortado, casi imperceptible. Falta saber de dónde viene, cuánto tardó, si Ctrl+C va bien en Windows y si se reconoce al personaje.
+**M6, paso 1 (entrenar desde la consola): funciona en la RTX 3060.** Primera voz entrenada entera con voicechange (Kayle, 110 clips, 8,3 min, 200 épocas, 2026-12-23). Chantada: «se escucha bien», con un poco de sonido robótico o cortado, casi imperceptible. El personaje se reconoce, tardó 1 h 30 (0,47 s por paso) y Ctrl+C guarda bien; no va a reentrenar. **Abierto:** en tiempo real su voz suena robótica en algunas frases, y las muestras no.
 
 | Hito | Qué es | Hecho | Revisado por otro agente | Falta |
 |---|---|---|---|---|
@@ -70,6 +70,7 @@ Una fila por cambio, al cerrar cada hito. En «Tests» va el resultado real, tam
 | 2026-12-22 | M6 (revisión) | Un modelo nunca usa el `.index` de otro | Al entrenar una voz, otra de `models/` sin índice cogía el suyo | Usa el de su nombre, o el único que no es de otro modelo | Pasan | Nada especial | fad158d |
 | 2026-12-22 | M6 (revisión) | Parar, reanudar y archivos bloqueados | Un archivo bloqueado o un fallo en la muestra podían tirar el entrenamiento; el segundo Ctrl+C decía «disco lleno» | Se guarda igual y el mensaje es el correcto. 36 cortes simulados: todos se recuperan | Pasan; 14 errores introducidos a propósito, los 14 detectados | Ctrl+C una y dos veces | acbdbfd |
 | 2026-12-23 | M6 | Entrenar sin `cudnn.benchmark` y con los segundos por paso a la vista | Pausas de ~3 s con cada longitud nueva | Sin ese ajuste; medido en la RTX 3060 con audio sintético: 0,46 s por paso y 3,4 GB | 2 nuevos; 773 pasan, 7 saltados | Mirar los «s/step»: la primera prueba real (Kayle, 2 épocas) iba a ~12 s por paso y **aún no se sabe por qué** | «perf: train without cudnn.benchmark…» |
+| 2026-12-23 | M3 | El resumen de `run` dice el tiempo real por trozo | La media incluía los silencios: 19 ms cuando eran 51 | Media solo de lo convertido, y cuántos trozos pasan del margen | 2 nuevos, pasan | Primera sesión en vivo: 182 cortes y 228 ms el peor trozo, con 60 ms de margen. Probar `--margin-ms 200` y bajar | «fix: leave silent chunks out…» |
 
 Resultados completos (nube, sin GPU ni micro, `-m "not audio_device and not gpu"`): antes de V2, 364 pasan, 7 saltados y 7 excluidos; después de V2, 412 pasan, 7 saltados y 7 excluidos. Con la revisión de V2 y M4, 521 pasan, 8 saltados (el nuevo es la ventana, que se prueba aparte) y 7 excluidos. Con la revisión de M4, 543 pasan, 8 saltados y 7 excluidos; los 10 de la ventana pasan aparte, en una pantalla virtual. Con el margen y M5, 589 pasan, 8 saltados y 7 excluidos. Con la revisión de M5, 636 pasan, 8 saltados y 7 excluidos. Al cerrar la etapa, 648 pasan, 8 saltados y 7 excluidos. Con M6 paso 1, 771 pasan, 7 saltados y 7 excluidos. Ruff sin avisos.
 
