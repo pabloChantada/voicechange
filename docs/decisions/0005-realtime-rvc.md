@@ -89,6 +89,7 @@ First live sessions with a trained voice, RTX 3060 on Windows. Silence skipped t
 | 300 ms | skips the GPU | 50 ms | 242 ms | 0 |
 | 100 ms | converted too (`--gate-db=-200`) | 42 ms | **57 ms** | **0** |
 | 300 ms | converted too | 44 ms | 70 ms | 0 |
+| 80 ms | with this change (328 silent chunks) | 45 ms | 53 ms | 0 |
 
 The likely reason is that Windows lowers the speed of an idle GPU. So in silence the worker now converts too, after delivering the silent chunk, and throws the result away (`awake_s`, `--awake-ms`). It costs as much GPU as talking (~45 % of the time); doing it less often may be enough, but has not been measured. `--awake-ms 0` turns it off. The default margin goes from 60 to 80 ms, because the slowest chunk took 57-70 ms: the RVC part is now 270 ms, and the total ~394.
 
