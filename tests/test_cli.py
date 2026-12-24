@@ -336,9 +336,9 @@ def test_run_with_model_starts_and_stops_the_worker(tmp_path, monkeypatch):
     assert rvc.voice_name == "rvc voice"
     assert engine.switches == [None, "rvc voice"]
     assert rvc._thread is None  # closed on exit
-    # 60 block + 60 margin + 20 crossfade + 10 search + 20 lookahead
-    assert "RVC adds 170 ms" in result.output
-    assert "m rvc voice, +170 ms" in result.output
+    # 60 block + 80 margin + 20 crossfade + 10 search + 20 lookahead
+    assert "RVC adds 190 ms" in result.output
+    assert "m rvc voice, +190 ms" in result.output
     assert "RVC: 0 chunks" in result.output
 
 
@@ -373,15 +373,157 @@ def test_process_with_model_in_stream_mode(tmp_path, monkeypatch):
 
 
 def test_bench_with_model(tmp_path, monkeypatch):
+    from itertools import count
+    from types import SimpleNamespace
+
+    from rvc_fakes import save_fake_model
+
+    from voicechange import bench
+
+    _fake_rvc(monkeypatch)
+    # Each reading of the clock is 10 ms after the last one, so every chunk takes 10 ms
+    # however busy the machine is. The verdict needs 10 + 10.7 (callback block) <= margin.
+    ticks = count()
+    clock = SimpleNamespace(perf_counter=lambda: 0.010 * next(ticks))
+    monkeypatch.setattr(bench, "time", clock)
+    model = save_fake_model(tmp_path / "voice.pth")
+    args = ["bench", "-m", str(model), "--seconds", "1", *FAST_RVC]
+    result = runner.invoke(cli.app, [*args, "--margin-ms", "21"])
+    assert result.exit_code == 0, result.output
+    assert "Chunk 60 ms: 10.0 ms mean, 10.0 p99, 10.0 max (RTF 0.17)" in result.output
+    assert "OK" in result.output and "SLOW" not in result.output
+    assert "Device: cpu (CPU), torch" in result.output
+    assert "Mean per stage (ms): f0 " in result.output
+    result = runner.invoke(cli.app, [*args, "--margin-ms", "20"])
+    assert result.exit_code == 1 and "SLOW" in result.output
+
+
+def test_run_reports_a_failing_model(tmp_path, monkeypatch):
+    import time
+
+    import numpy as np
+    from conftest import make_harmonic
+    from rvc_fakes import save_fake_model
+
+    from voicechange.rvc.realtime import StreamingConverter
+
+    _fake_rvc(monkeypatch)
+    monkeypatch.setattr(StreamingConverter, "warmup", lambda self, graphs=True: None)
+
+    def out_of_memory(self):
+        raise RuntimeError("CUDA out of memory")
+
+    monkeypatch.setattr(StreamingConverter, "_synthesize", out_of_memory)
+
+    class SpeakingKeys(FakeKeys):
+        """Every poll also plays 100 ms of voice, as the audio callback would."""
+
+        def poll(self):
+            out = FakeEngine.instances[0].effect.process(make_harmonic(150, 0.1))
+            assert not np.any(out)  # silence, never the untransformed voice
+            time.sleep(0.05)
+            return super().poll()
+
+    monkeypatch.setattr(cli, "_key_reader", SpeakingKeys)
+    FakeKeys.script = [None] * 6 + ["q"]
+    model = save_fake_model(tmp_path / "voice.pth")
+    result = runner.invoke(cli.app, ["run", "-i", "1", "-o", "2", "-m", str(model), *FAST_RVC])
+    assert result.exit_code == 0, result.output
+    assert result.output.count("rvc voice is failing (RuntimeError: CUDA out of memory)") == 1
+    assert FakeEngine.instances[0].switches == []  # no automatic passthrough
+    stats = result.output.split("Stopped.")[1]
+    assert "chunks failed" in stats and "CUDA out of memory" in stats
+
+
+@pytest.mark.parametrize("failed", [0, 2])
+@pytest.mark.parametrize("underruns", [0, 5])
+def test_rvc_stats_tell_failures_from_a_slow_gpu(failed, underruns):
+    from types import SimpleNamespace
+
+    from voicechange.rvc.realtime import RVCStats, StreamParams
+
+    error = "RuntimeError: CUDA out of memory" if failed else None
+    stats = RVCStats(chunks=100, failed=failed, underruns=underruns, busy_s=3.0, error=error)
+    rvc = SimpleNamespace(
+        session_stats=lambda: stats, converter=SimpleNamespace(stream=StreamParams())
+    )
+    text = cli._rvc_stats(rvc)
+    assert ("2 chunks failed, last error: RuntimeError: CUDA out of memory" in text) == (failed > 0)
+    assert ("GPU was late" in text) == (underruns > 0)
+
+
+def test_run_stats_cover_every_activation(tmp_path, monkeypatch):
+    from conftest import make_harmonic
     from rvc_fakes import save_fake_model
 
     _fake_rvc(monkeypatch)
+
+    class DropoutKeys(FakeKeys):
+        """The first poll finds the RVC voice active and makes it run dry."""
+
+        def poll(self):
+            if len(self.keys) == len(FakeKeys.script):
+                FakeEngine.instances[0].effect.process(make_harmonic(150, 1.0))
+            return super().poll()
+
+    monkeypatch.setattr(cli, "_key_reader", DropoutKeys)
+    FakeKeys.script = [None, "0", "m", "q"]
     model = save_fake_model(tmp_path / "voice.pth")
-    args = ["bench", "-m", str(model), "--seconds", "1", *FAST_RVC]
-    result = runner.invoke(cli.app, [*args, "--margin-ms", "5000"])
+    result = runner.invoke(cli.app, ["run", "-i", "1", "-o", "2", "-m", str(model), *FAST_RVC])
     assert result.exit_code == 0, result.output
-    assert "Chunk 60 ms" in result.output and "OK" in result.output
-    assert "Device: cpu (CPU), torch" in result.output
-    assert "Mean per stage (ms): f0 " in result.output
-    result = runner.invoke(cli.app, [*args, "--margin-ms", "0"])
-    assert result.exit_code == 1 and "SLOW" in result.output
+    assert "1 underruns, 1 overflows" in result.output
+    assert "GPU was late" in result.output
+
+
+def test_bench_with_model_needs_one_chunk_of_signal():
+    # Checked before loading the model, which does not even exist here.
+    result = runner.invoke(
+        cli.app, ["bench", "-m", "x.pth", "--seconds", "0.5", "--block-ms", "1000"]
+    )
+    assert result.exit_code == 1
+    assert "--seconds must be at least 1" in result.output
+
+
+def test_run_tells_a_permanent_failure_after_a_passing_one(capsys):
+    from session_fakes import FakeEngine as QuietEngine
+    from session_fakes import FakeVoice
+
+    from voicechange.session import FailureWatch, Session
+
+    voice, now = FakeVoice("rvc x"), [0.0]
+    # What happens before each poll: (seconds, error)
+    story = [(0, "OOM"), (1, "OOM"), (30, None), (60, "OOM"), (61, "OOM"), (90, "device lost")]
+
+    class Keys:
+        def poll(self):
+            if not story:
+                return "q"
+            now[0], error = story.pop(0)
+            if error is not None:
+                voice.failed += 1
+                voice.error = error
+            return None
+
+    session = Session(QuietEngine, 1, 2, voice=voice)
+    watch = FailureWatch(clock=lambda: now[0])
+    cli._control_loop(session, {"m": voice}, Keys(), poll_s=0, watch=watch)
+    lines = [line for line in capsys.readouterr().out.splitlines() if "is failing" in line]
+    assert ["OOM" in line for line in lines] == [True, True, False]
+    assert "device lost" in lines[-1]
+
+
+def test_ui_without_tk_is_explained(monkeypatch):
+    monkeypatch.setitem(sys.modules, "voicechange.ui.window", None)
+    result = runner.invoke(cli.app, ["ui"])
+    assert result.exit_code == 1 and "Tkinter" in result.output
+
+
+def test_ui_without_a_screen_is_explained(monkeypatch):
+    from types import SimpleNamespace
+
+    def run():
+        raise RuntimeError("no display name")
+
+    monkeypatch.setitem(sys.modules, "voicechange.ui.window", SimpleNamespace(run=run))
+    result = runner.invoke(cli.app, ["ui"])
+    assert result.exit_code == 1 and "no display name" in result.output

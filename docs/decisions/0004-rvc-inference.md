@@ -1,6 +1,6 @@
 # 0004 — RVC inference: own minimal code adapted from Applio; train with Applio
 
-- Status: accepted
+- Status: accepted; the training part is replaced by ADR 0008
 - Date: 2026-11-08
 - Milestone: M2
 

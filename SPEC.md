@@ -19,7 +19,7 @@ Dos tipos de voces:
 ### Fuera de alcance (por ahora)
 
 - macOS/Linux. Windows es la plataforma objetivo; el código evita dependencias exclusivas de Windows donde no cueste nada.
-- Entrenar modelos RVC dentro de la app. Se usan modelos ya entrenados o se entrenan con herramientas externas.
+- Entrenar con varias GPU, con otras arquitecturas que RVC v2 a 48 kHz, o sin una GPU NVIDIA.
 - Publicar modelos entrenados con audio de LoL (ver §8).
 
 ---
@@ -124,7 +124,7 @@ voicechange/
 │   ├── presets.py          # cargar y validar YAML → Voice
 │   ├── keyboard.py         # teclas sin bloquear (cambio de preset en `run`)
 │   ├── bench.py            # tiempo por bloque y RTF de cada preset
-│   └── rvc/                # M2+
+│   └── rvc/                # M2+; rvc/training/ en M6
 ├── presets/*.yaml
 ├── tests/
 │   ├── conftest.py         # señales sintéticas (senos, armónicos a f0 conocida)
@@ -151,7 +151,7 @@ voicechange/
 | CLI | `typer` | Rápido de escribir y autodocumentado |
 | Tests | `pytest` | — |
 | Lint/format | `ruff` | — |
-| ML (M2+) | `torch` (CUDA), `transformers` (ContentVec), `faiss-cpu` (index); inferencia propia adaptada de Applio | ADR 0004. Entrenamiento con Applio, fuera de la app |
+| ML (M2+) | `torch` (CUDA), `transformers` (ContentVec), `faiss-cpu` (index); inferencia propia adaptada de Applio | ADR 0004. Entrenamiento propio, adaptado de Applio (ADR 0008) |
 | Salida virtual | VB-Audio Virtual Cable (externo) | Enviar la voz a Discord o al juego |
 
 ---
@@ -184,7 +184,7 @@ Micrófono → salida sin transformar, midiendo la latencia.
 
 ### M2 — Voces de personaje, offline
 
-- [x] ADR: qué implementación de inferencia RVC usar → código propio adaptado de Applio; entrenamiento con Applio (ADR 0004)
+- [x] ADR: qué implementación de inferencia RVC usar → código propio adaptado de Applio; entrenamiento con Applio (ADR 0004; desde M6, propio: ADR 0008)
 - [x] `voicechange process in.wav out.wav --model models/X.pth [--index X.index] --pitch N`
 - [x] Funciona en GPU (CUDA) con fallback claro si no hay GPU
 - [x] Validado con un modelo real (voz de Chantada, `my_voices_test`): suena igual que en Applio. El modelo de personaje pasa a M5
@@ -193,7 +193,7 @@ Micrófono → salida sin transformar, midiendo la latencia.
 ### M3 — Voces de personaje en tiempo real
 
 - [ ] `voicechange latency`: mide la latencia de ida y vuelta (salida → entrada) para comprobar el objetivo con números
-- [ ] RVC en un hilo aparte con buffers circulares; el callback nunca espera
+- [x] RVC en un hilo aparte con buffers circulares; el callback nunca espera
 - [ ] Troceado con solape y crossfade para que no haya clics entre chunks
 - [ ] Latencia total medida < 300 ms en la GPU de Chantada
 - [ ] Mismo CLI: `voicechange run --model X`
@@ -212,8 +212,24 @@ Independiente de M3 y M4: un modelo nuevo funciona en `process` y `run` sin toca
 
 - [ ] ADR: de dónde sale el audio de entrenamiento (archivos del juego o vídeos) y cómo se limpia
 - [ ] `voicechange dataset`: convierte a wav, quita silencios, trocea en clips de 3–10 s y descarta los que tengan música o efectos
-- [ ] Al menos un modelo de personaje entrenado en Applio que suene reconocible (juicio de Chantada)
+- [x] Al menos un modelo de personaje entrenado (con `voicechange train`, M6) que suene reconocible (juicio de Chantada)
 - [ ] README: cómo entrenar un modelo y pasarlo entre amigos sin publicarlo
+
+### M6 — Entrenar modelos dentro de la app
+
+Sin depender de Applio (ADR 0008). Un modelo se entrena con los clips de `voicechange dataset` y se usa como cualquier otro.
+
+**Paso 1: consola**
+
+- [x] ADR: entrenador propio mínimo, una sola GPU, adaptado de Applio (ADR 0008)
+- [x] `voicechange train CLIPS_DIR --name NOMBRE` crea `models/NOMBRE.pth` y `NOMBRE.index`
+- [x] Se puede parar con Ctrl+C y seguir con `--resume` sin perder nada
+- [x] `voicechange rvc download --training`: pesos base de entrenamiento
+- [ ] Probado en la RTX 3060: cabe en memoria, tiempo razonable y calidad como la de Applio (primero, con la voz de Chantada)
+
+**Paso 2:** muestras y avisos más cómodos, tras probar el paso 1. **Paso 3:** botón en la ventana.
+
+- **Aprendizaje:** qué hacen el generador y el discriminador, qué mide cada pérdida, por qué se parte de un modelo base
 
 ---
 

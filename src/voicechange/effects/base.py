@@ -33,6 +33,9 @@ class Effect(ABC):
 
     name: ClassVar[str] = ""
     latency_samples: int = 0
+    # For effects that can fail while running: failures since the last reset, and the last one.
+    failed: int = 0
+    error: str | None = None
 
     @abstractmethod
     def process(self, block: np.ndarray) -> np.ndarray: ...
@@ -40,6 +43,12 @@ class Effect(ABC):
     def reset(self) -> None:
         """Clear internal state (delay lines, filter memory...). Stateless effects do nothing."""
         return None
+
+    def start(self) -> None:  # noqa: B027
+        """Start background work, if the effect has any. Called before the stream uses it."""
+
+    def close(self) -> None:  # noqa: B027
+        """Stop background work. Called after the stream stops using it."""
 
 
 class Chain(Effect):

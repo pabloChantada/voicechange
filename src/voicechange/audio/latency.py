@@ -29,10 +29,20 @@ class LatencyResult:
     delays: list[float]  # seconds, one per probe found
     probes: int  # probes played
     reported: tuple[float, float]  # (input, output) latency the stream reports, seconds
+    missed_first: int = 0  # probes not found before the first one found
 
     @property
     def median(self) -> float:
         return float(np.median(self.delays))
+
+    @property
+    def longest_median(self) -> float:
+        """The delay if the first probes were not lost but late.
+
+        All probes are equal, so one that takes longer than SPACING_S is found in
+        the place of the next one, SPACING_S too early, and the first is missing.
+        """
+        return self.median + self.missed_first * SPACING_S
 
 
 def make_probe(sr: int, seconds: float = PROBE_S) -> np.ndarray:
@@ -59,22 +69,27 @@ def make_playback(sr: int, repeats: int) -> tuple[np.ndarray, list[int]]:
 
 def find_delays(recorded: np.ndarray, starts: list[int], sr: int) -> list[float]:
     """Delay in seconds of each probe found in `recorded` (probes not found are skipped)."""
+    return [d for d in _find_probes(recorded, starts, sr) if d is not None]
+
+
+def _find_probes(recorded: np.ndarray, starts: list[int], sr: int) -> list[float | None]:
+    """Delay in seconds of each probe, or None if it was not found."""
     probe = make_probe(sr).astype(np.float64)
     rec = np.asarray(recorded, dtype=np.float64).reshape(-1)
     window = int(SPACING_S * sr)
     energy = float(np.sum(probe**2))
-    delays = []
+    delays: list[float | None] = []
     for start in starts:
         seg = rec[start : start + window + len(probe)]
         if len(seg) < len(probe):
+            delays.append(None)
             continue
         corr = signal.correlate(seg, probe, mode="valid", method="fft")
         # Normalize by the energy under the probe at each lag: 1.0 = perfect copy.
         seg_energy = np.convolve(seg**2, np.ones(len(probe)), mode="valid")
         score = corr / np.sqrt(energy * np.maximum(seg_energy, 1e-12))
         lag = int(np.argmax(score))
-        if score[lag] >= MIN_SCORE:
-            delays.append(lag / sr)
+        delays.append(lag / sr if score[lag] >= MIN_SCORE else None)
     return delays
 
 
@@ -122,10 +137,14 @@ def measure(
 ) -> LatencyResult:
     playback, starts = make_playback(sr, repeats)
     recorded, reported = record_roundtrip(input_device, output_device, playback, sr, blocksize)
-    delays = find_delays(recorded, starts, sr)
+    found = _find_probes(recorded, starts, sr)
+    delays = [d for d in found if d is not None]
     if not delays:
         raise LatencyError(
             "no probe came back. Route the output to the input (e.g. output = CABLE Input, "
             "input = CABLE Output) and check the volume is not muted."
         )
-    return LatencyResult(delays=delays, probes=repeats, reported=reported)
+    missed_first = next(i for i, d in enumerate(found) if d is not None)
+    return LatencyResult(
+        delays=delays, probes=repeats, reported=reported, missed_first=missed_first
+    )

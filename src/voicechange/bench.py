@@ -121,6 +121,8 @@ def bench_rvc(sc: StreamingConverter, audio: np.ndarray, warmup: int = 3) -> RVC
     sc.reset()
     x = audio[:, 0]
     chunks = [x[i : i + sc.chunk] for i in range(0, len(x) - sc.chunk + 1, sc.chunk)]
+    if not chunks:
+        raise ValueError(f"audio is shorter than one chunk ({sc.chunk} samples)")
     for chunk in chunks[:warmup]:
         sc.process_chunk(chunk)
     times = np.empty(len(chunks))

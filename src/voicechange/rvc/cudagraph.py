@@ -9,10 +9,16 @@ when every call has the same input shapes, which is the case in real time.
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable
 from typing import Any
 
 import torch
+
+# Held while a graph is recorded and while the worker converts a chunk. PyTorch allows one
+# recording at a time, and with its default capture mode GPU work in other threads is an
+# error; recording also empties the cache of the whole process.
+GPU_LOCK = threading.RLock()
 
 
 class Graphed:
@@ -64,7 +70,7 @@ class Graphed:
         self._armed = False
         graph = torch.cuda.CUDAGraph()
         try:
-            with torch.inference_mode():
+            with GPU_LOCK, torch.inference_mode():
                 held = tuple(t.clone() for t in inputs)
                 torch.cuda.synchronize()
                 with torch.cuda.graph(graph):

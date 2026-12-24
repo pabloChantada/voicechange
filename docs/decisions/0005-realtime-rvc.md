@@ -22,7 +22,8 @@ The callback only copies samples. It writes the input to one SPSC ring buffer an
 - We use a thread, not a process like Applio. torch releases the GIL during GPU and heavy CPU work, and the Python code between those calls is short (< 2 ms). A process would need pickling and shared memory for no gain at this size.
 - There are no locks. Each side owns one ever-growing counter and publishes it after copying the data.
 - If the worker is late, the callback outputs silence and counts an underrun. It never waits. After an underrun it drops the same amount of late audio, so the latency does not grow.
-- Input overflow (worker far behind) drops input and is counted.
+- Input overflow (worker far behind) drops input and is counted. The output of that input will never exist, so it is subtracted from the audio to drop after the underrun; otherwise the head start was lost for good (fixed 2026-12-22). For this to hold with any margin, the input ring is larger than the head start.
+- If a chunk raises (e.g. CUDA out of memory), it comes out silent, the error is stored and the worker goes on with the next chunk (2026-12-22; before, the thread died). `run` prints the first error, a failure that comes back after 2 s without any, and a different error, at most every 10 s (`FailureWatch` in `session.py`), and sums them up at the end. It does not switch to passthrough by itself: that would send the real voice without warning.
 
 ### 2. Context window, lookahead and `skip_head`
 
@@ -40,7 +41,7 @@ The last 30 ms of each chunk's output (the *tail*) is held back. In the next chu
 
 ### 4. Silence gate
 
-Chunks whose RMS is below `--gate-db` (default −55 dBFS) skip the GPU and the tail fades out. Without it the model turns background noise into voice-like noise. In Chantada's fixture, speech is −34…−48 dBFS per 120 ms chunk and room noise −63…−67, so −55 sits in between. The gate is adjustable per microphone. This closes the gate part of the open VAD question in `SPEC.md` §9; a real VAD is not needed yet.
+Chunks whose RMS is below `--gate-db` (default −55 dBFS) skip the GPU and the tail fades out. The audio of earlier chunks that is still unplayed (crossfade + search + lookahead, 90 ms) must be below it too, measured on its loudest 10 ms: an average would hide a short ending. Otherwise the gate cut the end of words (fixed 2026-12-22). In exchange, about one more chunk is converted after each phrase. Without it the model turns background noise into voice-like noise. In Chantada's fixture, speech is −34…−48 dBFS per 120 ms chunk and room noise −63…−67, so −55 sits in between. The gate is adjustable per microphone. This closes the gate part of the open VAD question in `SPEC.md` §9; a real VAD is not needed yet.
 
 ### 5. Latency is fixed by design, not by luck
 
@@ -75,6 +76,22 @@ Measured on the same RTX 3060 from WSL (CUDA build of torch in a separate enviro
 The output is bit-identical to the normal path with the same seed, and the model's noise still changes on every replay. fp16 inside the graphs only gains 3 ms more, so it is not used. Of the 36 ms, ~27 are GPU computation and ~4 the FAISS search on the CPU. The default margin went from 50 to 60 ms so that p99 + one callback block fits.
 
 No changes to `vendor/`: `Rmvpe` swaps the predictor's `model` attribute for the wrapper.
+
+### 6b. The GPU gets work in silence (2026-12-23)
+
+First live sessions with a trained voice, RTX 3060 on Windows. Silence skipped the GPU, and now and then a chunk took ~240 ms:
+
+| Margin | Silence | Mean | Slowest chunk | Underruns |
+|---|---|---|---|---|
+| 60 ms | skips the GPU | ~51 ms | 228 ms | 182 |
+| 100 ms | skips the GPU | 49 ms | 355 ms | 31 |
+| 200 ms | skips the GPU | 51 ms | 245 ms | 37 |
+| 300 ms | skips the GPU | 50 ms | 242 ms | 0 |
+| 100 ms | converted too (`--gate-db=-200`) | 42 ms | **57 ms** | **0** |
+| 300 ms | converted too | 44 ms | 70 ms | 0 |
+| 80 ms | with this change (328 silent chunks) | 45 ms | 53 ms | 0 |
+
+The likely reason is that Windows lowers the speed of an idle GPU. So in silence the worker now converts too, after delivering the silent chunk, and throws the result away (`awake_s`, `--awake-ms`). It costs as much GPU as talking (~45 % of the time); doing it less often may be enough, but has not been measured. `--awake-ms 0` turns it off. The default margin goes from 60 to 80 ms, because the slowest chunk took 57-70 ms: the RVC part is now 270 ms, and the total ~394.
 
 ### 7. Synchronous mode for files and tests
 

@@ -2,6 +2,8 @@
 
 Cambiador de voz en tiempo real para Windows (efectos DSP + modelos RVC). La especificación completa, los hitos y los criterios de verificación están en `SPEC.md`: léelo antes de planificar cualquier cambio.
 
+El estado del trabajo y la memoria entre sesiones están en `docs/progress.md` (léelo al empezar, actualízalo al cerrar un hito) y el reparto entre agentes en `docs/orchestration.md`.
+
 ## Entorno
 
 - Windows nativo (no WSL: hace falta acceso directo al micro y baja latencia). Python 3.11 gestionado con `uv`.
@@ -20,6 +22,8 @@ uv run voicechange run -i N -o M --preset robot   # tiempo real; teclas 1-9 pres
 uv run voicechange bench                       # rendimiento por preset
 uv run voicechange rvc download                # pesos base de RVC (ContentVec, RMVPE) en models/
 uv run voicechange process in.wav out/x.wav -m models/<m>.pth --pitch N   # voz de personaje (RVC)
+uv run voicechange rvc download --training     # pesos base para entrenar
+uv run voicechange train out/<p>/clips --name <p>   # entrenar una voz (RVC); --resume para seguir
 ```
 
 ## Reglas de arquitectura (no negociables)

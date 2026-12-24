@@ -21,9 +21,10 @@ so every played frame was converted with some audio after it.
 
 from __future__ import annotations
 
+import contextlib
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 import torch
@@ -32,6 +33,7 @@ from scipy import signal
 from voicechange.audio.ringbuffer import RingBuffer
 from voicechange.effects.base import SAMPLERATE, Effect
 from voicechange.rvc.converter import ConversionParams, VoiceConverter, resample
+from voicechange.rvc.cudagraph import GPU_LOCK
 from voicechange.rvc.features import FEATURE_RATE, HOP
 
 FRAME_S = HOP / FEATURE_RATE  # 10 ms: every length is a whole number of frames
@@ -46,8 +48,9 @@ class StreamParams:
     crossfade_s: float = 0.03  # overlap blended between chunks
     extra_s: float = 1.5  # past audio given as context (costs GPU, not latency)
     lookahead_s: float = 0.05  # future audio given as context (costs latency)
-    margin_s: float = 0.06  # output head start that absorbs processing time
-    gate_db: float = -55.0  # chunks quieter than this (RMS, dBFS) are not converted
+    margin_s: float = 0.08  # output head start that absorbs processing time
+    gate_db: float = -55.0  # chunks quieter than this (RMS, dBFS) are silent
+    awake_s: float = 0.1  # in silence, give the GPU work this often (0 = never)
 
     def __post_init__(self) -> None:
         for name in ("block_s", "crossfade_s", "extra_s", "lookahead_s"):
@@ -60,6 +63,8 @@ class StreamParams:
             raise ValueError("crossfade_s must be > 0 and <= block_s")
         if self.margin_s < 0:
             raise ValueError("margin_s must be >= 0")
+        if self.awake_s < 0:
+            raise ValueError("awake_s must be >= 0")
 
     @property
     def block_frames(self) -> int:
@@ -157,13 +162,15 @@ class StreamingConverter:
         self.window[: -self.chunk] = self.window[self.chunk :]
         self.window[-self.chunk :] = x
 
-        if np.sqrt(np.mean(x**2)) < self.gate:
+        # Audio from earlier chunks that is still to be played: the end of a word may be there.
+        # Its loudest 10 ms count: an average would hide a short ending among silence.
+        unplayed = self.window[-self.chunk - self.delay_samples : -self.chunk]
+        frames = unplayed.reshape(-1, FRAME_48K)
+        loudest = np.sqrt(np.mean(frames**2, axis=1).max())
+        if max(np.sqrt(np.mean(x**2)), loudest) < self.gate:
             # Silence: skip the GPU, let the held-back tail fade out.
-            out = np.zeros(self.chunk, dtype=np.float32)
-            out[: self.cf] = self.tail * self.fade_out
-            self.tail[:] = 0
             self.gated = True
-            return out
+            return self.silent_chunk()
 
         self.gated = False
 
@@ -177,6 +184,22 @@ class StreamingConverter:
         out[: self.cf] = out[: self.cf] * self.fade_in + self.tail * self.fade_out
         self.tail = y[offset + self.chunk : offset + self.chunk + self.cf].copy()
         np.clip(out, -1.0, 1.0, out=out)
+        return out
+
+    def keep_awake(self) -> None:
+        """Convert the window and throw the result away. Call it in silence.
+
+        An idle GPU slows down, and the first chunk of the next phrase then took ~240 ms
+        instead of ~45: a burst of cuts (RTX 3060 on Windows, ADR 0005).
+        """
+        if self.vc.device.type == "cuda":
+            self._synthesize()
+
+    def silent_chunk(self) -> np.ndarray:
+        """One chunk of silence that starts by fading out the held-back tail."""
+        out = np.zeros(self.chunk, dtype=np.float32)
+        out[: self.cf] = self.tail * self.fade_out
+        self.tail = np.zeros(self.cf, dtype=np.float32)
         return out
 
     def warmup(self, graphs: bool = True) -> None:
@@ -203,13 +226,51 @@ class StreamingConverter:
         return "CUDA graphs: " + ", ".join(parts) + "."
 
 
+@dataclass(frozen=True)
+class RVCStats:
+    chunks: int = 0
+    gated: int = 0  # chunks skipped as silence
+    late: int = 0  # chunks that took longer than the margin
+    failed: int = 0  # chunks that raised
+    underruns: int = 0
+    overflows: int = 0
+    busy_s: float = 0.0  # total processing time
+    worst_s: float = 0.0  # slowest chunk
+    error: str | None = None  # last failure
+
+    @property
+    def mean_ms(self) -> float:
+        """Of the converted chunks: the silent ones take nothing and would hide a slow GPU."""
+        converted = self.chunks - self.gated
+        return 1000 * self.busy_s / converted if converted else 0.0
+
+    @property
+    def worst_ms(self) -> float:
+        return 1000 * self.worst_s
+
+    def __add__(self, later: RVCStats) -> RVCStats:
+        return RVCStats(
+            chunks=self.chunks + later.chunks,
+            gated=self.gated + later.gated,
+            late=self.late + later.late,
+            failed=self.failed + later.failed,
+            underruns=self.underruns + later.underruns,
+            overflows=self.overflows + later.overflows,
+            busy_s=self.busy_s + later.busy_s,
+            worst_s=max(self.worst_s, later.worst_s),
+            error=later.error or self.error,
+        )
+
+
 class RVCEffect(Effect):
     """RVC voice for the audio callback.
 
     `threaded=True` (real time): a worker thread converts chunks; `process` never
-    waits and outputs silence if the worker is late (counted in `underruns`).
+    waits and outputs silence if the worker is late (counted in `underruns`). A chunk
+    that raises comes out silent too (`failed`, `error`) and the worker goes on with
+    the next one, so a passing problem such as a full GPU does not end the voice.
     `threaded=False` (files, tests): chunks are converted inside `process`, so the
-    result does not depend on the block size.
+    result does not depend on the block size, and errors are raised.
 
     Call `start()` before the stream and `close()` after (or use `with`).
     """
@@ -232,18 +293,24 @@ class RVCEffect(Effect):
         # converted) plus, in real time, the margin for the processing time.
         self.head_start = chunk + margin
         self.latency_samples = self.head_start + converter.delay_samples
-        self._in = RingBuffer(4 * chunk + max_block)
+        # The input ring holds more than the head start, so by the time it is full the
+        # output has run dry and `_deficit` covers any input dropped (see `process`).
+        self._in = RingBuffer(self.head_start + 3 * chunk + max_block)
         self._out = RingBuffer(self.head_start + 4 * chunk + max_block)
         self._chunk_in = np.zeros(chunk, dtype=np.float32)
-        self._times = np.zeros(4096)  # processing seconds per chunk (worker side)
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
+        self._earlier = RVCStats()  # activations before the last reset
+        self._clear_stats()
         self.reset()
 
     # -- control thread -------------------------------------------------------------
 
     def reset(self) -> None:
-        """Clear all state. Stops and restarts the worker if it was running."""
+        """Clear all state. Stops and restarts the worker if it was running.
+
+        The counters start again from 0; `session_stats` still adds them up.
+        """
         running = self._thread is not None
         self.close()
         self.converter.reset()
@@ -251,9 +318,16 @@ class RVCEffect(Effect):
         self._out.clear()
         self._out.write(np.zeros(self.head_start, dtype=np.float32))
         self._deficit = 0
-        self.chunks = self.gated = self.underruns = self.overflows = 0
+        self._idle_s = 0.0  # silence since the GPU last had work
+        self._earlier = self.session_stats()
+        self._clear_stats()
         if running:
             self.start()
+
+    def _clear_stats(self) -> None:
+        self.chunks = self.gated = self.late = self.underruns = self.overflows = self.failed = 0
+        self.busy_s = self.worst_s = 0.0
+        self.error: str | None = None  # last chunk failure, for the control thread to report
 
     def start(self) -> None:
         if self.threaded and self._thread is None:
@@ -274,13 +348,32 @@ class RVCEffect(Effect):
     def __exit__(self, *exc) -> None:
         self.close()
 
+    def set_pitch(self, pitch: float) -> None:
+        """Change the pitch shift (semitones) from the next chunk on."""
+        self.converter.conversion = replace(self.converter.conversion, pitch=pitch)
+
+    def stats(self) -> RVCStats:
+        """Counters since the last `reset`."""
+        return RVCStats(
+            chunks=self.chunks,
+            gated=self.gated,
+            late=self.late,
+            failed=self.failed,
+            underruns=self.underruns,
+            overflows=self.overflows,
+            busy_s=self.busy_s,
+            worst_s=self.worst_s,
+            error=self.error,
+        )
+
+    def session_stats(self) -> RVCStats:
+        """Counters since the effect was created, over every activation."""
+        return self._earlier + self.stats()
+
     def processing_ms(self) -> tuple[float, float]:
-        """(mean, max) milliseconds per chunk so far."""
-        n = min(self.chunks, len(self._times))
-        if n == 0:
-            return 0.0, 0.0
-        t = self._times[:n]
-        return 1000 * float(t.mean()), 1000 * float(t.max())
+        """(mean, max) milliseconds per chunk since the last `reset`."""
+        stats = self.stats()
+        return stats.mean_ms, stats.worst_ms
 
     # -- worker -----------------------------------------------------------------------
 
@@ -288,11 +381,39 @@ class RVCEffect(Effect):
         while self._in.available() >= self.converter.chunk:
             self._in.read_into(self._chunk_in)
             start = time.perf_counter()
-            out = self.converter.process_chunk(self._chunk_in)
-            self._times[self.chunks % len(self._times)] = time.perf_counter() - start
+            try:
+                with GPU_LOCK:  # while another model records its graphs: silence, then recover
+                    out = self.converter.process_chunk(self._chunk_in)
+            except Exception as exc:
+                if not self.threaded:
+                    raise
+                # Keep only text: the exception would hold on to GPU tensors.
+                message = (str(exc).splitlines() or [""])[0]
+                self.error = f"{type(exc).__name__}: {message}"
+                self.failed += 1
+                out = self.converter.silent_chunk()
+            elapsed = time.perf_counter() - start
+            self.busy_s += elapsed
+            self.worst_s = max(self.worst_s, elapsed)
             self.gated += self.converter.gated
+            self.late += elapsed > self.converter.stream.margin_s
             self.chunks += 1
             self._out.write(out)
+            if self.threaded:
+                self._keep_awake()
+
+    def _keep_awake(self) -> None:
+        """After the chunk is delivered, so that it is never late because of this."""
+        stream = self.converter.stream
+        self._idle_s = self._idle_s + stream.block_s if self.converter.gated else 0.0
+        if not stream.awake_s or self._idle_s < stream.awake_s - 1e-6:
+            return
+        if self._in.available() >= self.converter.chunk:
+            return  # behind: the next chunk is more urgent
+        self._idle_s = 0.0
+        # Nobody hears this: if the GPU fails, the next phrase will tell.
+        with contextlib.suppress(Exception), GPU_LOCK:
+            self.converter.keep_awake()
 
     def _worker(self) -> None:
         with torch.inference_mode():
@@ -306,8 +427,10 @@ class RVCEffect(Effect):
 
     def process(self, block: np.ndarray) -> np.ndarray:
         n = len(block)
-        if self._in.write(block[:, 0]) < n:
+        dropped = n - self._in.write(block[:, 0])
+        if dropped:
             self.overflows += 1  # worker far behind: drop input rather than wait
+            self._deficit -= dropped  # its output will never come: do not skip it later
         if not self.threaded:
             self._convert_ready_chunks()
         out = np.empty(n, dtype=np.float32)  # small; a reused buffer would alias between calls
@@ -316,7 +439,7 @@ class RVCEffect(Effect):
             out[got:] = 0
             self.underruns += 1
             self._deficit += n - got
-        if self._deficit:
+        if self._deficit > 0:
             # After an underrun the output is late: drop audio to get the latency back.
             self._deficit -= self._out.skip(self._deficit)
         return out.reshape(-1, 1)

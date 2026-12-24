@@ -64,3 +64,11 @@ def test_pick_device():
     if not torch.cuda.is_available():
         with pytest.raises(ModelError, match="CUDA"):
             pick_device("cuda")
+
+
+@pytest.mark.parametrize("name", ["foo", "gpu", "meta"])
+def test_pick_device_refuses_what_is_not_a_device(name):
+    from voicechange.rvc.model import pick_device
+
+    with pytest.raises(ModelError, match="auto, cuda or cpu"):
+        pick_device(name)

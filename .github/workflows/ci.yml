@@ -6,7 +6,8 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # Not latest: PortAudio in Ubuntu 26.04 does not start without a PulseAudio server.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
